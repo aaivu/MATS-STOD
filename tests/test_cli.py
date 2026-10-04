@@ -46,6 +46,34 @@ def run(*args: str):
     return result
 
 
+def test_translate_selects_specific_document(workspace, tmp_path):
+    run(
+        "translate", "--config", str(workspace), "--provider", "fake",
+        "--data", "data/samples", "--portion", "all", "--doc-id", "notice_02",
+        "--source", "si", "--target", "ta", "--run-id", "specific",
+    )
+    documents = tmp_path / "runs" / "specific" / "documents"
+    assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
+
+
+def test_specific_document_rejects_unknown_folder_and_wrong_split(workspace, tmp_path):
+    (tmp_path / "splits.json").write_text(json.dumps({
+        "dev": ["circular_01"], "test": ["notice_02"],
+    }))
+    for doc_id, portion, message in [
+        ("missing", "all", "not found"),
+        ("notice_02", "dev", "not in the dev split"),
+    ]:
+        result = runner.invoke(app, [
+            "translate", "--config", str(workspace), "--data", "data/samples",
+            "--source", "si", "--target", "ta", "--doc-id", doc_id,
+            "--portion", portion,
+        ])
+        assert result.exit_code != 0
+        assert message in result.output
+    assert not (tmp_path / "runs").exists()
+
+
 def test_show_config_resolves_overlays(workspace):
     out = run("show-config", "--config", str(workspace), "--source", "ta", "--target", "si").output
     assert "source: ta" in out and "target: si" in out

@@ -129,6 +129,7 @@ def _translation_discovery(
     data_dir: str | None,
     portion: str,
     max_docs: int | None,
+    doc_id: str | None = None,
 ) -> TranslationDiscovery:
     """Discover default translation inputs without falling back to samples."""
     if portion not in {"all", "dev", "test"}:
@@ -140,6 +141,13 @@ def _translation_discovery(
         raise typer.BadParameter(f"parallel data path is not a directory: {root}")
 
     doc_ids = None
+    if doc_id is not None:
+        available = {path.name for path in root.iterdir() if path.is_dir()}
+        if doc_id not in available:
+            raise typer.BadParameter(
+                f"document folder {doc_id!r} not found under {root}", param_hint="--doc-id"
+            )
+        doc_ids = [doc_id]
     split_path = Path(settings.paths.split_file)
     if portion != "all":
         if not split_path.exists():
@@ -147,7 +155,14 @@ def _translation_discovery(
                 f"split file not found: {split_path}. Create it with `mats-stod make-split`."
             )
         available = [path.name for path in sorted(root.iterdir()) if path.is_dir()]
-        doc_ids = select(available, split_path, portion)
+        selected_ids = select(available, split_path, portion)
+        if doc_id is not None and doc_id not in selected_ids:
+            raise typer.BadParameter(
+                f"document {doc_id!r} is not in the {portion} split; use --portion all "
+                "to select it independently of the split",
+                param_hint="--doc-id",
+            )
+        doc_ids = [doc_id] if doc_id is not None else selected_ids
 
     discovery = discover_translation_inputs(
         root,
@@ -225,6 +240,9 @@ def translate(
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data", help="Parallel data directory."),
+    doc_id: str | None = typer.Option(
+        None, "--doc-id", help="Select one document folder by name within --data."
+    ),
     portion: str = typer.Option("all", "--portion", help="dev, test or all."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
@@ -245,7 +263,7 @@ def translate(
 
     source, target = _resolve_translation_direction(source, target)
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    discovery = _translation_discovery(settings, data, portion, max_docs)
+    discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
     pairs = discovery.pairs
     _print_translation_discovery(settings, discovery)
     llm = build_llm(settings, dry_run=dry_run)
