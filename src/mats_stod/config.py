@@ -219,6 +219,11 @@ class EvaluationSettings(BaseModel):
     comet_model: str = "Unbabel/wmt22-comet-da"
     comet_batch_size: int = 8
     comet_gpus: int = 0
+    xcomet_enabled: bool = False
+    xcomet_model: str = "myyycroft/XCOMET-lite"
+    xcomet_batch_size: int = 8
+    xcomet_gpus: int = 0  # 0 = CPU
+    xcomet_lite_repo: str = "vendor/xCOMET-lite"
 
 class PathSettings(BaseModel):
     parallel: str = "data/parallel"

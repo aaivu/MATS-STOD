@@ -20,3 +20,4 @@ data/gold/
 !data/gold/terminology/.gitkeep
 .cache/
 experiments.xlsx
+vendor/
