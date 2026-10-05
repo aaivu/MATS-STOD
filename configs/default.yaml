@@ -101,6 +101,10 @@ evaluation:
   comet_model: Unbabel/wmt22-comet-da
   comet_batch_size: 8
   comet_gpus: 0
+  xcomet_enabled: false
+  xcomet_model: Unbabel/XCOMET-XL
+  xcomet_batch_size: 4
+  xcomet_gpus: 0
 
 paths:
   parallel: data/parallel

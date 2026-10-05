@@ -18,6 +18,7 @@ from .evaluation.comet_metric import add_comet_if_enabled
 from .evaluation.metrics import score_corpus, score_document
 from .evaluation.report import write_report
 from .evaluation.terminology import aggregate_terminology_scores
+from .evaluation.xcomet_metric import add_xcomet_if_enabled
 from .io.env import credential_status, load_env_file
 from .io.parallel import (
     TranslationDiscovery,
@@ -328,8 +329,12 @@ def translate(
             )
 
     corpus = score_corpus(hyps, refs, settings.evaluation) if doc_scores else None
+    xcomet_spans = None
     if corpus is not None:
         add_comet_if_enabled(settings.evaluation, doc_scores, corpus, srcs, hyps, refs)
+        xcomet_spans = add_xcomet_if_enabled(
+            settings.evaluation, doc_scores, corpus, srcs, hyps, refs
+        )
     flagged = [
         {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
         for p in pairs
@@ -347,6 +352,7 @@ def translate(
         llm.ledger,
         extra={
             "flagged_segments": flagged,
+            "xcomet_error_spans": xcomet_spans,
             "terminology_method": settings.terminology.method if terminology_active else None,
             "terminology_evaluation": (
                 aggregate_terminology_scores(terminology_scores) if terminology_active else None
@@ -382,12 +388,15 @@ def translate(
         typer.echo("Corpus evaluation: unavailable — no reference files")
     else:
         comet = (corpus.extra or {}).get("comet")
+        xcomet = (corpus.extra or {}).get("xcomet")
         typer.echo(
             f"Corpus evaluation: chrF++ {corpus.chrf}  BLEU {corpus.bleu}"
             f"  documents {corpus.n_docs}"
         )
         if comet is not None:
             typer.echo(f"COMET score: {comet}")
+        if xcomet is not None:
+            typer.echo(f"xCOMET score: {xcomet}")
     typer.echo(f"Report: {run.path / 'report.md'}")
 
 

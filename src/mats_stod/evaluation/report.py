@@ -87,19 +87,35 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         ]
         if "comet" in (corpus.get("extra") or {}):
             rows.append(["COMET", corpus["extra"]["comet"], corpus["n_docs"]])
+        if "xcomet" in (corpus.get("extra") or {}):
+            rows.append(["xCOMET", corpus["extra"]["xcomet"], corpus["n_docs"]])
         lines.append(_table(["metric", "score", "documents"], rows))
 
     docs = results.get("documents") or []
     if docs:
         lines.append("\n## Per-document scores\n")
         has_comet = any("comet" in (d.get("extra") or {}) for d in docs)
+        has_xcomet = any("xcomet" in (d.get("extra") or {}) for d in docs)
         headers = ["doc_id", "chrF++", "BLEU", "hyp chars", "ref chars"]
-        rows = [
-            [d["doc_id"], d["chrf"], d["bleu"], d["n_chars_hyp"], d["n_chars_ref"]]
-            + ([d["extra"].get("comet", "")] if has_comet else [])
-            for d in docs
-        ]
-        lines.append(_table(headers + (["COMET"] if has_comet else []), rows))
+        if has_comet:
+            headers.append("COMET")
+        if has_xcomet:
+            headers += ["xCOMET", "minor", "major", "critical"]
+        rows = []
+        for d in docs:
+            extra = d.get("extra") or {}
+            row = [d["doc_id"], d["chrf"], d["bleu"], d["n_chars_hyp"], d["n_chars_ref"]]
+            if has_comet:
+                row.append(extra.get("comet", ""))
+            if has_xcomet:
+                row += [
+                    extra.get("xcomet", ""),
+                    extra.get("xcomet_minor", ""),
+                    extra.get("xcomet_major", ""),
+                    extra.get("xcomet_critical", ""),
+                ]
+            rows.append(row)
+        lines.append(_table(headers, rows))
 
     input_summary = results.get("input_summary")
     if input_summary:

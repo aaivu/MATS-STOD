@@ -28,7 +28,7 @@ FONT = "Arial"
 
 TRANSLATE_COLS = [
     "run_id", "direction", "model", "prompts", "docs",
-    "chrF++", "BLEU", "COMET",
+    "chrF++", "BLEU", "COMET", "xCOMET",
     "calls", "cache hits", "tokens in", "tokens out", "latency (s)",
     "segmentation calls", "edge calls", "translation calls",
 ]
@@ -104,6 +104,7 @@ def translate_row(run: dict) -> dict:
         "chrF++": corpus.get("chrf"),
         "BLEU": corpus.get("bleu"),
         "COMET": (corpus.get("extra") or {}).get("comet"),
+        "xCOMET": (corpus.get("extra") or {}).get("xcomet"),
         "calls": calls.get("calls"),
         "cache hits": calls.get("cache_hits"),
         "tokens in": calls.get("tokens_in_total"),
@@ -160,8 +161,9 @@ def write_sheet(wb, title, runs, headers, make_row, number_cols, widths):
             c.font = Font(name=FONT)
             c.alignment = Alignment(wrap_text=True, vertical="top")
     for name in number_cols:
+        fmt = "0.0000" if name in ("COMET", "xCOMET") else "0.00"
         for r in range(2, len(runs) + 2):
-            ws[f"{col[name]}{r}"].number_format = "0.00"
+            ws[f"{col[name]}{r}"].number_format = fmt
     for name, letter in col.items():
         ws.column_dimensions[letter].width = widths.get(name, 13)
     ws.freeze_panes = "B2"
@@ -200,7 +202,7 @@ def main() -> None:
 
     if groups["translate"]:
         write_sheet(wb, "Runs", groups["translate"], TRANSLATE_COLS, translate_row,
-                    ["chrF++", "BLEU", "COMET"], {"run_id": 34, "prompts": 36, "docs": 22})
+                    ["chrF++", "BLEU", "COMET", "xCOMET"], {"run_id": 34, "prompts": 36, "docs": 22})
     if groups["graph"]:
         write_sheet(wb, "Graph", groups["graph"], GRAPH_COLS, graph_row,
                     [], {"run_id": 34, "prompts": 36, "other metrics": 40, "run notes": 40})
