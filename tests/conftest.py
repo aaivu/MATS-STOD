@@ -47,6 +47,7 @@ def settings(tmp_path: Path) -> Settings:
     s.paths.split_file = str(tmp_path / "splits.json")
     s.llm.cache_path = str(tmp_path / "cache.sqlite")
     s.evaluation.comet_enabled = False
+    s.evaluation.xcomet_enabled = False
     return s
 
 
