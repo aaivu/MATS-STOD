@@ -27,7 +27,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Any
 
-from .comet_metric import paragraph_units
+from .units import document_means, prepare_units
 
 _SEVERITIES = ("minor", "major", "critical")
 LITE_REPO_URL = "https://github.com/NL2G/xCOMET-lite"
@@ -114,7 +114,14 @@ class XCometMetric:
             for s, h, r in zip(sources, hypotheses, references, strict=True)
         ]
         output = self._load().predict(
-            data, batch_size=self.batch_size, gpus=self.gpus, progress_bar=False
+            data,
+            batch_size=self.batch_size,
+            gpus=self.gpus,
+            # COMET sets multiprocessing_context="fork" whenever macOS MPS is
+            # available. PyTorch rejects that context with zero workers, which
+            # is COMET's default when gpus=0.
+            num_workers=1,
+            progress_bar=False,
         )
         scores = [float(x) for x in output.scores]
         raw = getattr(getattr(output, "metadata", None), "error_spans", None)
@@ -144,29 +151,18 @@ def score_documents_xcomet(
     references: list[str],
 ) -> list[tuple[float, list[dict[str, Any]] | None]]:
     """For each document: (mean score, error spans tagged with their unit or None)."""
-    units_s: list[str] = []
-    units_h: list[str] = []
-    units_r: list[str] = []
-    owner: list[tuple[int, int]] = []  # (document index, unit index in document)
-    for i, (s, h, r) in enumerate(zip(sources, hypotheses, references, strict=True)):
-        us, uh, ur = paragraph_units(s, h, r)
-        units_s += us
-        units_h += uh
-        units_r += ur
-        owner += [(i, j) for j in range(len(us))]
-
+    units_s, units_h, units_r, owner = prepare_units(sources, hypotheses, references)
     scores, spans = metric.score(units_s, units_h, units_r)
+    means = document_means(scores, owner, len(sources))
     have_spans = spans is not None
     if spans is None:
         spans = [[] for _ in scores]
-    per_doc_scores: list[list[float]] = [[] for _ in sources]
     per_doc_spans: list[list[dict[str, Any]]] = [[] for _ in sources]
-    for (i, j), sc, unit_spans in zip(owner, scores, spans, strict=True):
-        per_doc_scores[i].append(sc)
+    for (i, j), unit_spans in zip(owner, spans, strict=True):
         per_doc_spans[i] += [{"unit": j, **s} for s in unit_spans]
     return [
-        (round(mean(sc), 4), sp if have_spans else None)
-        for sc, sp in zip(per_doc_scores, per_doc_spans, strict=True)
+        (sc, sp if have_spans else None)
+        for sc, sp in zip(means, per_doc_spans, strict=True)
     ]
 
 

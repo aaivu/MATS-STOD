@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .schemas import EDGE_TYPES
 
@@ -208,6 +208,8 @@ class TerminologySettings(BaseModel):
 
 class EvaluationSettings(BaseModel):
     primary_metric: str = "chrf++"
+    chrf_enabled: bool = True
+    bleu_enabled: bool = True
     #: sacrebleu has no Sinhala or Tamil word tokeniser; see DECISIONS.md.
     bleu_tokenize: str = "none"
     chrf_word_order: int = 2
@@ -217,13 +219,25 @@ class EvaluationSettings(BaseModel):
     bootstrap_seed: int = 12345
     comet_enabled: bool = False
     comet_model: str = "Unbabel/wmt22-comet-da"
-    comet_batch_size: int = 8
-    comet_gpus: int = 0
+    comet_batch_size: int = Field(default=8, gt=0)
+    comet_gpus: int = Field(default=0, ge=0)
     xcomet_enabled: bool = False
     xcomet_model: str = "myyycroft/XCOMET-lite"
-    xcomet_batch_size: int = 8
-    xcomet_gpus: int = 0  # 0 = CPU
+    xcomet_batch_size: int = Field(default=8, gt=0)
+    xcomet_gpus: int = Field(default=0, ge=0)  # 0 = CPU
     xcomet_lite_repo: str = "vendor/xCOMET-lite"
+
+    @model_validator(mode="after")
+    def validate_primary(self) -> EvaluationSettings:
+        primary = {"chrf++": "chrf", "chrf": "chrf", "bleu": "bleu",
+                   "comet": "comet", "xcomet": "xcomet"}.get(self.primary_metric.lower())
+        if primary is None:
+            raise ValueError("primary_metric must be chrf++, bleu, comet or xcomet")
+        enabled = [name for name in ("chrf", "bleu", "comet", "xcomet")
+                   if getattr(self, f"{name}_enabled")]
+        if enabled and primary not in enabled:
+            raise ValueError("primary_metric must be enabled (or disable all metrics)")
+        return self
 
 class PathSettings(BaseModel):
     parallel: str = "data/parallel"

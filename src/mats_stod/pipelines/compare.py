@@ -8,9 +8,8 @@ from typing import Any
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from ..config import Settings
-from ..evaluation.comet_metric import add_comet_if_enabled
-from ..evaluation.metrics import score_corpus, score_document
-from ..evaluation.report import _table, models_used
+from ..evaluation.report import _table, models_used, write_report
+from ..evaluation.runner import EvaluationDocument, evaluate_documents
 from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..llm.client import CachedLLM
@@ -26,8 +25,8 @@ from .dag_translate import (
 @dataclass
 class ConditionResult:
     name: str
-    chrf: float
-    bleu: float
+    chrf: float | None
+    bleu: float | None
     n_docs: int
     calls: int
     cache_hits: int
@@ -36,6 +35,8 @@ class ConditionResult:
     latency_s: float
     flagged_segments: int
     comet: float | None = None
+    xcomet: float | None = None
+    evaluation_status: dict[str, Any] = field(default_factory=dict)
     logical_requests: int = 0
     provider_calls: int = 0
     calls_by_purpose: dict[str, Any] = field(default_factory=dict)
@@ -59,40 +60,34 @@ def run_condition(
     sub = run.subdir(f"conditions/{condition}")
     cond_run = RunDir(sub, settings, dry_run=run.dry_run)
 
-    hyps: list[str] = []
-    refs: list[str] = []
-    srcs: list[str] = []
-    doc_scores = []
+    documents = []
     flagged = 0
 
     with SqliteSaver.from_conn_string(str(checkpoint_path(cond_run))) as checkpointer:
         for pair in pairs:
             try:
-                result = translate_document(pair, settings, llm, checkpointer)
+                result = translate_document(pair, settings, llm, checkpointer,
+                                            evaluate=not run.dry_run)
             except Exception as exc:
                 cond_run.log("document_failed", doc_id=pair.doc_id,
                              condition=settings.translation.condition,
                              error_type=type(exc).__name__, error=str(exc))
                 raise
             write_document_artifacts(cond_run, result)
-            hyps.append(result.output_text)
-            refs.append(result.reference_text)
-            srcs.append(pair.source_text)
-            doc_scores.append(
-                score_document(
-                    pair.doc_id, result.output_text, pair.reference_text, settings.evaluation
-                )
-            )
+            documents.append(EvaluationDocument(pair.doc_id, result.output_text,
+                                                pair.reference_text, pair.source_text))
             flagged += int(result.stats.get("n_flagged_segments", 0))
 
-    corpus = score_corpus(hyps, refs, settings.evaluation)
-    add_comet_if_enabled(settings.evaluation, doc_scores, corpus, srcs, hyps, refs)
+    evaluation = evaluate_documents(documents, settings.evaluation, dry_run=run.dry_run)
+    corpus = evaluation.corpus
     slice_ledger = CallLedger(calls=llm.ledger.calls[before:])
+    write_report(cond_run, settings, evaluation.documents, corpus, slice_ledger,
+                 extra=evaluation.report_extra())
 
     return ConditionResult(
         name=condition,
-        chrf=corpus.chrf,
-        bleu=corpus.bleu,
+        chrf=corpus.chrf if corpus else None,
+        bleu=corpus.bleu if corpus else None,
         n_docs=len(pairs),
         calls=slice_ledger.n_calls,
         cache_hits=slice_ledger.n_cached,
@@ -100,7 +95,9 @@ def run_condition(
         tokens_out=slice_ledger.tokens_out_total,
         latency_s=round(slice_ledger.latency_s_total, 2),
         flagged_segments=flagged,
-        comet=(corpus.extra or {}).get("comet"),
+        comet=corpus.extra.get("comet") if corpus else None,
+        xcomet=corpus.extra.get("xcomet") if corpus else None,
+        evaluation_status=evaluation.statuses,
         logical_requests=len(llm.ledger.request_purposes) - requests_before,
         provider_calls=len(llm.ledger.provider_purposes) - providers_before,
         calls_by_purpose=slice_ledger.by_purpose(),
@@ -117,6 +114,7 @@ def render_comparison(
             r.chrf,
             r.bleu,
             r.comet if r.comet is not None else "",
+            r.xcomet if r.xcomet is not None else "",
             r.logical_requests,
             r.cache_hits,
             r.provider_calls,
@@ -133,6 +131,7 @@ def render_comparison(
             "chrF++",
             "BLEU",
             "COMET",
+            "xCOMET",
             "logical requests",
             "cached",
             "provider calls",
@@ -153,6 +152,12 @@ def render_comparison(
     lines.append("Provider calls count adapter invocations; internal SDK/adapter retries "
                  "are not counted separately.\n")
     for result in results:
+        lines.append("\nEvaluation status:\n")
+        lines.append(_table(
+            ["metric", "status", "documents", "reason"],
+            [[name, status["status"], status["n_docs"], status.get("reason", "")]
+             for name, status in result.evaluation_status.items()],
+        ))
         lines.append(f"\nCompleted calls by purpose: {result.name}\n")
         lines.append(_table(
             ["purpose", "calls", "cache hits", "tokens in", "tokens out"],

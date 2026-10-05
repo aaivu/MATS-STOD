@@ -236,6 +236,8 @@ def translate_document(
     settings: Settings,
     llm: CachedLLM,
     checkpointer: BaseCheckpointSaver,
+    *,
+    evaluate: bool = True,
 ) -> DocumentTranslation:
     """Build the graph and execute the selected translation condition."""
     terminology_active = (
@@ -367,7 +369,7 @@ def translate_document(
     }
 
     terminology_evaluation = None
-    if glossary is not None:
+    if glossary is not None and evaluate:
         gold = load_terminology_gold(
             settings.paths.gold_terminology,
             pair.doc_id,
@@ -431,6 +433,9 @@ def write_document_artifacts(run: RunDir, result: DocumentTranslation) -> None:
         else:
             run.write_json("glossary_snapshot.json", result.glossary_snapshot)
     run.write_text(f"documents/{result.doc_id}/translation.txt", result.output_text + "\n")
+    run.write_json(f"documents/{result.doc_id}/evaluation_input.json", {
+        "source": result.source_text, "reference": result.reference_text,
+    })
     run.write_json(
         f"documents/{result.doc_id}/stats.json",
         {"stats": result.stats, "graph_stats": result.graph_stats, "direction": result.direction},

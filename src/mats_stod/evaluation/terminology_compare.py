@@ -90,6 +90,7 @@ def compare_terminology_runs(run_paths: list[str | Path]) -> dict[str, Any]:
             "chrf": corpus.get("chrf"),
             "bleu": corpus.get("bleu"),
             "comet": (corpus.get("extra") or {}).get("comet"),
+            "xcomet": (corpus.get("extra") or {}).get("xcomet"),
             "identification_f1": (term.get("identification") or {}).get("f1"),
             "resolution_precision": (term.get("resolution") or {}).get("precision"),
             "resolution_recall": (term.get("resolution") or {}).get("recall"),
@@ -107,7 +108,7 @@ def compare_terminology_runs(run_paths: list[str | Path]) -> dict[str, Any]:
 
 def render_terminology_comparison(payload: dict[str, Any]) -> str:
     headers = [
-        "method", "chrF++", "BLEU", "COMET", "term F1", "resolution P",
+        "method", "chrF++", "BLEU", "COMET", "xCOMET", "term F1", "resolution P",
         "resolution R", "false maps", "recovery R", "target accuracy", "term calls",
         "cache hits", "tokens in", "tokens out",
         "term latency s",
@@ -116,7 +117,7 @@ def render_terminology_comparison(payload: dict[str, Any]) -> str:
              "|" + "|".join("---" for _ in headers) + "|"]
     for row in payload["conditions"]:
         values = [row[key] for key in (
-            "method", "chrf", "bleu", "comet", "identification_f1",
+            "method", "chrf", "bleu", "comet", "xcomet", "identification_f1",
             "resolution_precision", "resolution_recall", "false_mappings",
             "recovery_recall", "target_realization", "terminology_calls",
             "terminology_cache_hits", "terminology_tokens_in", "terminology_tokens_out",
