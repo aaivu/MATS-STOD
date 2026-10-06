@@ -50,7 +50,7 @@ def graph() -> DiscourseGraph:
 
 
 def test_dummy_glossary_loads_and_looks_up_both_directions():
-    store = GlossaryStore.load("data/glossaries/dummy_government.si-ta.json")
+    store = GlossaryStore.load("data/glossaries/imported.si-ta.json")
     si_ta = store.lookup("  මුදල්   අමාත්‍යාංශය ", "si", "ta", "government")
     ta_si = store.lookup("நிதி அமைச்சு", "ta", "si", "government")
 
@@ -66,7 +66,7 @@ def test_dummy_glossary_loads_and_looks_up_both_directions():
 ])
 @pytest.mark.parametrize("prefix", ["Straße ", "İ ", "e\u0301 "])
 def test_scan_preserves_original_offsets(source, target, term, prefix):
-    store = GlossaryStore.load("data/glossaries/dummy_government.si-ta.json")
+    store = GlossaryStore.load("data/glossaries/imported.si-ta.json")
     text = prefix + term + " / " + term
     matches = store.find_in_text(text, source, target)
     assert len(matches) == 2
@@ -167,13 +167,13 @@ def test_default_terminology_method_and_comet():
     ],
 )
 def test_gazette_run_extracted_terms_are_resolved(surface):
-    store = GlossaryStore.load("data/glossaries/dummy_government.si-ta.json")
+    store = GlossaryStore.load("data/glossaries/imported.si-ta.json")
 
     assert store.lookup(surface, "si", "ta", "government") is not None
 
 
 def test_alias_scan_keeps_the_longest_overlapping_form():
-    store = GlossaryStore.load("data/glossaries/dummy_government.si-ta.json")
+    store = GlossaryStore.load("data/glossaries/imported.si-ta.json")
     text = "මෙම චක්‍රලේඛය අද සිට ක්‍රියාත්මක වේ."
     matches = store.find_in_text(text, "si", "ta")
 

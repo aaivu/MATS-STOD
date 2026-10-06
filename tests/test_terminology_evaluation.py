@@ -60,7 +60,7 @@ def test_gold_scoring_covers_recovery_and_target_realization(tmp_path):
     })
     score = score_terminology(
         gold, source, [segment], [terminology], [translation],
-        GlossaryStore.load("data/glossaries/dummy_government.si-ta.json"), "si", "ta",
+        GlossaryStore.load("data/glossaries/imported.si-ta.json"), "si", "ta",
     )
     assert score["identification"]["recall"] == 0.5
     assert score["resolution"]["precision"] == 1.0

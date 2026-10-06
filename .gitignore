@@ -7,6 +7,8 @@ __pycache__/
 *.egg-info/
 runs/
 data/raw/
+# Keep imported glossaries and their review reports local.
+data/glossaries/
 # The split is derived from the real corpus, which is not committed. Create it
 # once when that corpus lands, then commit it deliberately with `git add -f`
 # so it is fixed for every later run. The sample-only split is throwaway.

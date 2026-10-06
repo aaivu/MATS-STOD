@@ -20,8 +20,9 @@ from mats_stod.translation.memory import RequestCapacityError
 @pytest.mark.parametrize("source,target", [("si", "ta"), ("ta", "si")])
 def test_direct_document_bypasses_graph_and_reference(settings, monkeypatch, source, target):
     settings.translation.condition = "single_llm_document"
+    settings.terminology.enabled = False
     settings.langs.source, settings.langs.target = source, target
-    # A missing glossary must not matter, even if its independent flag is enabled.
+    # The LLM-only control must not read a glossary when terminology is disabled.
     settings.terminology.glossary_path = "missing-glossary.json"
     pair = load_parallel("data/samples", source, target, doc_ids=["circular_01"])[0]
     pair = replace(pair, reference_text="REFERENCE_MUST_NEVER_APPEAR_IN_THE_PROMPT")
@@ -56,6 +57,7 @@ def test_direct_document_bypasses_graph_and_reference(settings, monkeypatch, sou
 
 def test_direct_document_rejects_invalid_json_and_discards_cache(settings):
     settings.translation.condition = "single_llm_document"
+    settings.terminology.enabled = False
     pair = load_parallel("data/samples", "si", "ta", doc_ids=["notice_02"])[0]
     provider = FakeLLM(default="not a translation JSON object")
     llm = build_llm(settings, provider=provider)
@@ -67,6 +69,7 @@ def test_direct_document_rejects_invalid_json_and_discards_cache(settings):
 
 def test_direct_document_rejects_oversized_input_before_calling(settings):
     settings.translation.condition = "single_llm_document"
+    settings.terminology.enabled = False
     settings.translation.request_token_limit = 10
     pair = load_parallel("data/samples", "si", "ta", doc_ids=["notice_02"])[0]
     provider = EchoLLM()
@@ -79,6 +82,7 @@ def test_direct_document_rejects_oversized_input_before_calling(settings):
 @pytest.mark.parametrize("reason", ["MAX_TOKENS", "length"])
 def test_direct_document_rejects_truncation_even_with_valid_json(settings, reason):
     settings.translation.condition = "single_llm_document"
+    settings.terminology.enabled = False
     pair = load_parallel("data/samples", "si", "ta", doc_ids=["notice_02"])[0]
 
     class TruncatedLLM(FakeLLM):
@@ -97,6 +101,7 @@ def test_direct_document_rejects_truncation_even_with_valid_json(settings, reaso
 
 def test_direct_document_skips_blank_sources(settings):
     settings.translation.condition = "single_llm_document"
+    settings.terminology.enabled = False
     pair = load_parallel("data/samples", "si", "ta", doc_ids=["notice_02"])[0]
     pair = replace(pair, source_text=" \n\n ")
     provider = EchoLLM()
@@ -105,16 +110,18 @@ def test_direct_document_skips_blank_sources(settings):
     assert provider.call_count == 0
 
 
+@pytest.mark.parametrize("with_terminology", [False, True])
 @pytest.mark.parametrize("command", ["translate", "compare"])
 @pytest.mark.parametrize("source,target", [("si", "ta"), ("ta", "si")])
 def test_direct_cli_writes_quality_scores_without_agent_artifacts(
-    settings, tmp_path, command, source, target
+    settings, tmp_path, command, source, target, with_terminology
 ):
     config = tmp_path / "config.yaml"
     config.write_text(settings.to_yaml(), encoding="utf-8")
+    experiment = "single_llm_document_e1" if with_terminology else "single_llm_document"
     result = CliRunner().invoke(app, [
         command, "--config", str(config),
-        "--experiment", "configs/experiments/single_llm_document.yaml",
+        "--experiment", f"configs/experiments/{experiment}.yaml",
         "--data", "data/samples", "--portion", "all", "--max-docs", "1",
         "--source", source, "--target", target, "--provider", "fake",
         "--run-id", "direct",
@@ -140,6 +147,73 @@ def test_direct_cli_writes_quality_scores_without_agent_artifacts(
     assert len(json.loads((base / "records.json").read_text())) == 1
     assert not any((base / name).exists() for name in (
         "graph.json", "graph.mmd", "graph.graphml", "memories.json",
-        "memory_contexts.json", "terminology.json",
+        "memory_contexts.json",
     ))
-    assert not (run / "glossary_snapshot.json").exists()
+    assert (base / "terminology.json").exists() == with_terminology
+    assert (run / "glossary_snapshot.json").exists() == with_terminology
+    if with_terminology and command == "translate":
+        assert results["terminology_method"] == "python_scan"
+        assert results["terminology_operational"]["matches"] > 0
+
+
+@pytest.mark.parametrize("source,target,source_text,target_term", [
+    ("si", "ta", "මුදල් අමාත්‍යාංශය", "நிதி அமைச்சு"),
+    ("ta", "si", "நிதி அமைச்சு", "මුදල් අමාත්‍යාංශය"),
+])
+def test_whole_document_e1_only_adds_glossary_to_prompt(
+    settings, monkeypatch, source, target, source_text, target_term
+):
+    settings.translation.condition = "single_llm_document"
+    settings.langs.source, settings.langs.target = source, target
+    settings.terminology.method = "python_scan"
+    settings.terminology.glossary_path = "data/glossaries/imported.si-ta.json"
+    pair = load_parallel("data/samples", source, target, doc_ids=["circular_01"])[0]
+    pair = replace(pair, source_text=source_text,
+                   reference_text="REFERENCE_MUST_NEVER_APPEAR")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("E1 whole-document translation must bypass graph and memory")
+
+    monkeypatch.setattr("mats_stod.pipelines.dag_translate.build_document_graph", forbidden)
+    monkeypatch.setattr("mats_stod.pipelines.dag_translate.MemoryAgent", forbidden)
+    provider = EchoLLM()
+    llm = build_llm(settings, provider=provider)
+    settings.terminology.enabled = False
+    control = translate_document(pair, settings, llm, None)
+    settings.terminology.enabled = True
+    treatment = translate_document(pair, settings, llm, None)
+    assert llm.ledger.request_purposes == ["translation", "translation"]
+    assert provider.call_count == 2  # Different prompts must not share a cached response.
+    assert treatment.graph is None and not treatment.memories
+    assert len(treatment.segments) == len(treatment.records) == 1
+    assert treatment.segments == control.segments
+    assert treatment.stats["n_terminology_matches"] == 1
+    assert treatment.glossary_snapshot is not None
+    assert treatment.terminology[0].matches[0].entry_id == "gov-002"
+    plain, enriched = provider.prompts()
+    assert "BEGIN APPROVED TERMINOLOGY" not in plain
+    assert "BEGIN APPROVED TERMINOLOGY" in enriched and target_term in enriched
+    assert "BEGIN CONTEXT" not in enriched
+    assert pair.reference_text not in enriched
+    assert plain.split("Source text (")[1] == enriched.split("Source text (")[1]
+    # Added glossary content participates in the existing capacity guard.
+    settings.translation.request_token_limit = 10
+    with pytest.raises(RequestCapacityError):
+        translate_document(pair, settings, llm, None)
+    assert provider.call_count == 2
+
+
+def test_whole_document_e1_no_matches_keeps_control_prompt(settings):
+    settings.translation.condition = "single_llm_document"
+    settings.terminology.method = "python_scan"
+    pair = load_parallel("data/samples", "si", "ta", doc_ids=["notice_02"])[0]
+    pair = replace(pair, source_text="UNMATCHED_SOURCE_123")
+    provider = EchoLLM()
+    llm = build_llm(settings, provider=provider)
+    settings.terminology.enabled = False
+    control = translate_document(pair, settings, llm, None)
+    settings.terminology.enabled = True
+    treatment = translate_document(pair, settings, llm, None)
+    assert treatment.stats["n_terminology_matches"] == 0
+    assert treatment.records[0].metadata["prompt"] == control.records[0].metadata["prompt"]
+    assert treatment.records[0].cached and provider.call_count == 1

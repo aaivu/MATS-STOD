@@ -401,7 +401,8 @@ def translate(
         for flag in r["flags"]
     ]
     terminology_active = (
-        settings.translation.condition == "graft_baseline" and settings.terminology.enabled
+        settings.translation.condition in {"graft_baseline", "single_llm_document"}
+        and settings.terminology.enabled
     )
     write_report(
         run,

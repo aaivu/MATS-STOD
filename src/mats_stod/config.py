@@ -201,7 +201,7 @@ class MemorySettings(BaseModel):
 class TerminologySettings(BaseModel):
     enabled: bool = True
     method: Literal["llm_exact", "python_scan", "llm_lookup_form", "hybrid"] = "hybrid"
-    glossary_path: str = "data/glossaries/dummy_government.si-ta.json"
+    glossary_path: str = "data/glossaries/imported.si-ta.json"
     prompt_version: str = "terminology_v1"
     max_output_tokens: int = Field(default=1024, gt=0)
     thinking_budget: int | None = 0

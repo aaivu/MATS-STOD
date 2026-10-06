@@ -82,7 +82,7 @@ memory:
 terminology:
   enabled: true
   method: hybrid
-  glossary_path: data/glossaries/dummy_government.si-ta.json
+  glossary_path: data/glossaries/imported.si-ta.json
   prompt_version: terminology_v1
   max_output_tokens: 1024
   thinking_budget: 0
