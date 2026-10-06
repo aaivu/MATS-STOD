@@ -14,10 +14,22 @@ from typing import Any
 import typer
 
 from .config import Settings, load_settings
-from .evaluation.metrics import score_corpus, score_document
+from .evaluation.inputs import directory_inputs, saved_run_inputs
 from .evaluation.report import write_report
+from .evaluation.runner import (
+    METRICS,
+    EvaluationDocument,
+    EvaluationResult,
+    evaluate_documents,
+    requirements,
+)
+from .evaluation.terminology import aggregate_terminology_scores
 from .io.env import credential_status, load_env_file
-from .io.parallel import load_parallel, load_text_dir
+from .io.parallel import (
+    TranslationDiscovery,
+    discover_translation_inputs,
+    load_parallel,
+)
 from .io.runs import RunDir
 from .io.split import create_split, select
 from .llm.factory import build_llm
@@ -37,8 +49,6 @@ def _settings(
     experiment: list[str] | None,
     source: str | None,
     target: str | None,
-    strategy: str | None = None,
-    segmenter: str | None = None,
     model: str | None = None,
     provider: str | None = None,
 ) -> Settings:
@@ -49,10 +59,6 @@ def _settings(
             overrides["langs"]["source"] = source
         if target:
             overrides["langs"]["target"] = target
-    if strategy:
-        overrides.setdefault("translation", {})["strategy"] = strategy
-    if segmenter:
-        overrides.setdefault("segmentation", {})["segmenter"] = segmenter
     if model:
         overrides.setdefault("llm", {})["model"] = model
     if provider:
@@ -93,105 +99,352 @@ def _load_docs(
     return pairs
 
 
+_TRANSLATION_DIRECTIONS = {
+    "1": ("si", "ta"),
+    "2": ("ta", "si"),
+}
+
+
+def _resolve_translation_direction(
+    source: str | None, target: str | None
+) -> tuple[str, str]:
+    """Resolve explicit flags or ask for one of the two supported directions."""
+    if (source is None) != (target is None):
+        raise typer.BadParameter("provide both --source and --target, or omit both")
+    if source is not None and target is not None:
+        if (source, target) not in {("si", "ta"), ("ta", "si")}:
+            raise typer.BadParameter(
+                "translate supports --source si --target ta or --source ta --target si"
+            )
+        return source, target
+
+    typer.echo("Select translation direction:\n")
+    typer.echo("1. Sinhala → Tamil")
+    typer.echo("2. Tamil → Sinhala\n")
+    while True:
+        choice = typer.prompt("Enter 1 or 2", show_default=False).strip()
+        selected = _TRANSLATION_DIRECTIONS.get(choice)
+        if selected is not None:
+            return selected[0], selected[1]
+        typer.echo("Invalid choice. Enter 1 or 2.", err=True)
+
+
+def _translation_discovery(
+    settings: Settings,
+    data_dir: str | None,
+    portion: str,
+    max_docs: int | None,
+    doc_id: str | None = None,
+) -> TranslationDiscovery:
+    """Discover default translation inputs without falling back to samples."""
+    if portion not in {"all", "dev", "test"}:
+        raise typer.BadParameter("portion must be all, dev or test", param_hint="--portion")
+    root = Path(data_dir or settings.paths.parallel)
+    if not root.exists():
+        raise typer.BadParameter(f"parallel data directory not found: {root}")
+    if not root.is_dir():
+        raise typer.BadParameter(f"parallel data path is not a directory: {root}")
+
+    doc_ids = None
+    if doc_id is not None:
+        available = {path.name for path in root.iterdir() if path.is_dir()}
+        if doc_id not in available:
+            raise typer.BadParameter(
+                f"document folder {doc_id!r} not found under {root}", param_hint="--doc-id"
+            )
+        doc_ids = [doc_id]
+    split_path = Path(settings.paths.split_file)
+    if portion != "all":
+        if not split_path.exists():
+            raise typer.BadParameter(
+                f"split file not found: {split_path}. Create it with `mats-stod make-split`."
+            )
+        available = [path.name for path in sorted(root.iterdir()) if path.is_dir()]
+        selected_ids = select(available, split_path, portion)
+        if doc_id is not None and doc_id not in selected_ids:
+            raise typer.BadParameter(
+                f"document {doc_id!r} is not in the {portion} split; use --portion all "
+                "to select it independently of the split",
+                param_hint="--doc-id",
+            )
+        doc_ids = [doc_id] if doc_id is not None else selected_ids
+
+    discovery = discover_translation_inputs(
+        root,
+        settings.langs.source,
+        settings.langs.target,
+        doc_ids=doc_ids,
+        max_docs=max_docs,
+    )
+    if not discovery.pairs:
+        reasons = "; ".join(
+            f"{item.doc_id}: {item.reason}" for item in discovery.skipped
+        )
+        detail = f" Skipped folders: {reasons}" if reasons else ""
+        raise typer.BadParameter(
+            f"no usable {settings.langs.source} source documents under {root}.{detail}"
+        )
+    return discovery
+
+
+def _print_translation_discovery(settings: Settings, discovery: TranslationDiscovery) -> None:
+    """Print the exact workload before any model client or run is created."""
+    typer.echo(
+        f"Translation direction: {settings.langs.source_name} → "
+        f"{settings.langs.target_name}"
+    )
+    typer.echo(f"Input directory: {discovery.root}")
+    typer.echo(f"Discovered folders: {discovery.discovered_count}")
+    typer.echo(f"Valid document folders: {discovery.valid_count}")
+    typer.echo(f"Selected for translation: {len(discovery.pairs)}")
+    typer.echo(f"Skipped folders: {len(discovery.skipped)}")
+    for item in discovery.skipped:
+        typer.echo(f"  - {item.doc_id}: {item.reason}", err=True)
+
+
 # --------------------------------------------------------------------------
 
 
 @app.command()
 def eval(
-    hyp: str = typer.Option(..., "--hyp", help="Directory of hypothesis .txt files."),
-    ref: str = typer.Option(..., "--ref", help="Directory of reference .txt files."),
+    hyp: str | None = typer.Option(None, "--hyp", help="Directory of hypothesis .txt files."),
+    ref: str | None = typer.Option(None, "--ref", help="Directory of reference .txt files."),
+    src: str | None = typer.Option(None, "--src", help="Directory of source .txt files."),
+    saved_run: Path | None = typer.Option(None, "--run", help="Existing translation run."),
+    data: str | None = typer.Option(None, "--data", help="Source/reference corpus for --run."),
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
-    max_docs: int | None = typer.Option(None, "--max-docs"),
+    max_docs: int | None = typer.Option(None, "--max-docs", min=1),
     dry_run: bool = typer.Option(False, "--dry-run"),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Score a directory of translations against references."""
-    settings = _settings(config, experiment, source, target)
-    hyps = load_text_dir(hyp)
-    refs = load_text_dir(ref)
-    shared = sorted(set(hyps) & set(refs))
-    if not shared:
-        raise typer.BadParameter("no file stems are shared between --hyp and --ref")
-    if max_docs is not None:
-        shared = shared[:max_docs]
+    """Run enabled quality metrics on text directories or a saved translation run."""
+    if saved_run is not None and any(value is not None for value in (hyp, ref, src)):
+        raise typer.BadParameter("--run cannot be combined with --hyp, --ref or --src")
+    if saved_run is None and (hyp is None or ref is None or data is not None):
+        raise typer.BadParameter("use --run [--data CORPUS], or --hyp DIR --ref DIR [--src DIR]")
+    try:
+        if saved_run is not None:
+            documents, saved_source, saved_target, notes = saved_run_inputs(
+                saved_run, data, max_docs
+            )
+            if (source is not None and source != saved_source) or (
+                target is not None and target != saved_target
+            ):
+                raise ValueError("language flags conflict with the saved run direction")
+            source, target = saved_source, saved_target
+        else:
+            documents, notes = directory_inputs(hyp, ref, src)
+        settings = _settings(config, experiment, source, target)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    documents = documents[:max_docs] if max_docs is not None else documents
+    typer.echo(f"Selected documents: {len(documents)}")
+    typer.echo("Enabled metrics: " + ", ".join(
+        label for name, label in METRICS.items()
+        if getattr(settings.evaluation, f"{name}_enabled")
+    ))
+    if dry_run:
+        for doc in documents:
+            typer.echo(f"  {doc.doc_id}: source={doc.source is not None}, "
+                       f"reference={doc.reference is not None}")
+        if settings.evaluation.comet_enabled or settings.evaluation.xcomet_enabled:
+            missing = [d.doc_id for d in documents if d.reference is not None and d.source is None]
+            if missing:
+                typer.echo(f"Missing source text for learned metrics: {missing}; supply --src")
+        for issue in requirements(settings.evaluation):
+            typer.echo(issue)
+        typer.echo("Dry run: no models loaded, no scores or output files written.")
+        return
+    # Always create a new evaluation, even for repeated scoring within one second.
+    from uuid import uuid4
 
-    missing = sorted((set(hyps) | set(refs)) - set(shared))
-    doc_scores = [score_document(d, hyps[d], refs[d], settings.evaluation) for d in shared]
-    corpus = score_corpus([hyps[d] for d in shared], [refs[d] for d in shared], settings.evaluation)
+    from .io.runs import new_run_id
 
-    run = RunDir.create(settings, prefix="eval", run_id=run_id, dry_run=dry_run)
-    notes = [f"Scored {len(shared)} documents from {hyp} against {ref}."]
-    if missing:
-        notes.append(f"Ignored {len(missing)} unmatched files: {missing[:10]}")
-    write_report(run, settings, doc_scores, corpus, None, extra={"notes": notes})
-    typer.echo(f"chrF++ {corpus.chrf}  BLEU {corpus.bleu}  documents {corpus.n_docs}")
+    run_id = run_id or f"{new_run_id('eval')}_{uuid4().hex[:8]}"
+    output_path = Path(settings.paths.runs) / run_id
+    if output_path.exists():
+        raise typer.BadParameter("evaluation output already exists; use a fresh --run-id")
+    if saved_run is not None and output_path.resolve().is_relative_to(saved_run.resolve()):
+        raise typer.BadParameter("evaluation output must be outside the original run")
+    run = RunDir.create(settings, prefix="eval", run_id=run_id)
+    result = evaluate_documents(documents, settings.evaluation)
+    write_report(run, settings, result.documents, result.corpus, None, extra={
+        **result.report_extra(), "notes": notes,
+        "source_run": str(saved_run.resolve()) if saved_run else None,
+    })
+    _print_evaluation(result)
     typer.echo(f"Report: {run.path / 'report.md'}")
+    if result.failed:
+        raise typer.Exit(code=1)
+
+
+def _print_evaluation(result: EvaluationResult) -> None:
+    for name, status in result.statuses.items():
+        label = METRICS[name]
+        if status["status"] == "completed":
+            score = (getattr(result.corpus, name) if name in {"chrf", "bleu"}
+                     else result.corpus.extra[name])
+            prefix = f"{label} score:" if name in {"comet", "xcomet"} else label
+            typer.echo(f"{prefix} {score}  documents {status['n_docs']}")
+        else:
+            typer.echo(f"{label}: {status['status']}" +
+                       (f" — {status['reason']}" if "reason" in status else ""))
 
 
 @app.command()
 def translate(
-    strategy: str = typer.Option("B1", "--strategy", help="B0, B1 or B2."),
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data", help="Parallel data directory."),
-    portion: str = typer.Option("dev", "--portion", help="dev, test or all."),
+    doc_id: str | None = typer.Option(
+        None, "--doc-id", help="Select one document folder by name within --data."
+    ),
+    portion: str = typer.Option("all", "--portion", help="dev, test or all."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
     model: str | None = typer.Option(None, "--model"),
     provider: str | None = typer.Option(None, "--provider", help="gemini, openai_compat, fake."),
-    max_docs: int | None = typer.Option(None, "--max-docs"),
+    max_docs: int | None = typer.Option(None, "--max-docs", min=1),
     dry_run: bool = typer.Option(False, "--dry-run"),
+    skip_evaluation: bool = typer.Option(False, "--skip-evaluation",
+                                       help="Write translations without running evaluation."),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Translate documents under one baseline context strategy."""
-    from .pipelines.baseline import translate_document, write_document_artifacts
+    """Run the complete translation pipeline over folders in data/parallel."""
+    from langgraph.checkpoint.sqlite import SqliteSaver
 
-    settings = _settings(
-        config, experiment, source, target, strategy=strategy, model=model, provider=provider
+    from .pipelines.dag_translate import (
+        checkpoint_path,
+        translate_document,
+        write_document_artifacts,
     )
-    pairs = _load_docs(settings, data, portion, max_docs)
+
+    source, target = _resolve_translation_direction(source, target)
+    settings = _settings(config, experiment, source, target, model=model, provider=provider)
+    discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
+    pairs = discovery.pairs
+    _print_translation_discovery(settings, discovery)
     llm = build_llm(settings, dry_run=dry_run)
-    run = RunDir.create(settings, prefix=f"translate-{strategy}", run_id=run_id, dry_run=dry_run)
+    run = RunDir.create(settings, prefix="translate-dag", run_id=run_id, dry_run=dry_run)
 
-    hyps, refs, doc_scores, notes = [], [], [], []
-    for pair in pairs:
-        result = translate_document(pair, settings, llm)
-        write_document_artifacts(run, result)
-        hyps.append(result.output_text)
-        refs.append(result.reference_text)
-        doc_scores.append(
-            score_document(
-                pair.doc_id, result.output_text, pair.reference_text, settings.evaluation
+    evaluation_documents = []
+    terminology_scores = []
+    terminology_operational = {
+        "candidates": 0, "matches": 0, "unmatched": 0, "latency_s": 0.0,
+        "resolution_methods": {},
+        "source_term_kinds": {},
+    }
+    with SqliteSaver.from_conn_string(str(checkpoint_path(run))) as checkpointer:
+        for pair in pairs:
+            try:
+                result = translate_document(pair, settings, llm, checkpointer,
+                                            evaluate=not skip_evaluation and not dry_run)
+            except Exception as exc:
+                run.log("document_failed", doc_id=pair.doc_id,
+                        condition=settings.translation.condition,
+                        error_type=type(exc).__name__, error=str(exc))
+                raise
+            write_document_artifacts(run, result)
+            if result.terminology_evaluation is not None:
+                terminology_scores.append(result.terminology_evaluation)
+            terminology_operational["candidates"] += result.stats.get(
+                "n_terminology_candidates", 0
             )
-        )
-        notes.extend(result.notes)
-        run.log("translated", doc_id=pair.doc_id, segments=len(result.segments))
+            terminology_operational["matches"] += result.stats.get("n_terminology_matches", 0)
+            terminology_operational["unmatched"] += result.stats.get(
+                "n_unmatched_terminology_candidates", 0
+            )
+            terminology_operational["latency_s"] += result.stats.get(
+                "terminology_latency_s", 0.0
+            )
+            for method_name, count in result.stats.get(
+                "terminology_resolution_methods", {}
+            ).items():
+                methods = terminology_operational["resolution_methods"]
+                methods[method_name] = methods.get(method_name, 0) + count
+            for kind, count in result.stats.get("terminology_source_term_kinds", {}).items():
+                kinds = terminology_operational["source_term_kinds"]
+                kinds[kind] = kinds.get(kind, 0) + count
+            typer.echo(f"Translated: {pair.doc_id}")
+            typer.echo(f"Output: {run.path / 'documents' / pair.doc_id / 'translation.txt'}")
+            evaluation_documents.append(EvaluationDocument(
+                pair.doc_id, result.output_text, result.reference_text, pair.source_text
+            ))
+            if result.reference_text is None:
+                typer.echo(
+                    f"Evaluation: skipped — no {settings.langs.target_name} reference file"
+                )
+            run.log(
+                "translated", doc_id=pair.doc_id, segments=len(result.segments),
+                reference_available=result.reference_text is not None,
+                evaluation_pending=not skip_evaluation and result.reference_text is not None,
+            )
 
-    corpus = score_corpus(hyps, refs, settings.evaluation)
+    evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
+                                    skip=skip_evaluation, dry_run=dry_run)
+    doc_scores, corpus = evaluation.documents, evaluation.corpus
     flagged = [
         {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
         for p in pairs
         for r in run.read_json(f"documents/{p.doc_id}/records.json")
         for flag in r["flags"]
     ]
+    terminology_active = (
+        settings.translation.condition == "graft_baseline" and settings.terminology.enabled
+    )
     write_report(
         run,
         settings,
         doc_scores,
         corpus,
         llm.ledger,
-        extra={"notes": notes, "flagged_segments": flagged},
+        extra={
+            "flagged_segments": flagged,
+            **evaluation.report_extra(),
+            "terminology_method": settings.terminology.method if terminology_active else None,
+            "terminology_evaluation": (
+                aggregate_terminology_scores(terminology_scores) if terminology_active else None
+            ),
+            "terminology_operational": ({
+                **terminology_operational,
+                "latency_s": round(terminology_operational["latency_s"], 6),
+                "resolution_methods": dict(sorted(
+                    terminology_operational["resolution_methods"].items()
+                )),
+                "source_term_kinds": dict(sorted(
+                    terminology_operational["source_term_kinds"].items()
+                )),
+            } if terminology_active else None),
+            "input_summary": {
+                "input_directory": str(discovery.root),
+                "discovered_folders": discovery.discovered_count,
+                "valid_folders": discovery.valid_count,
+                "selected_folders": len(pairs),
+                "translated_documents": len(pairs),
+                "evaluated_documents": len(doc_scores),
+                "source_only_documents": sum(p.reference_text is None for p in pairs),
+                "skipped_folders": [
+                    {"doc_id": item.doc_id, "reason": item.reason}
+                    for item in discovery.skipped
+                ],
+            },
+        },
     )
-    typer.echo(f"chrF++ {corpus.chrf}  BLEU {corpus.bleu}  documents {corpus.n_docs}")
+    typer.echo(f"Translated documents: {len(pairs)}")
+    typer.echo(f"Evaluated documents: {len(doc_scores)}")
+    if corpus is None and all(p.reference_text is None for p in pairs):
+        typer.echo("Corpus evaluation: unavailable — no reference files")
+    _print_evaluation(evaluation)
     typer.echo(f"Report: {run.path / 'report.md'}")
+    if evaluation.failed:
+        raise typer.Exit(code=1)
 
 
 @app.command()
 def compare(
-    strategies: str = typer.Option("B0,B1,B2", "--strategies"),
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data"),
@@ -204,27 +457,30 @@ def compare(
     dry_run: bool = typer.Option(False, "--dry-run"),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Run several strategies on the same documents and tabulate them."""
+    """Score and tabulate the configured translation condition."""
     from .pipelines.compare import run_comparison
 
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    names = [s.strip() for s in strategies.split(",") if s.strip()]
     pairs = _load_docs(settings, data, portion, max_docs)
     llm = build_llm(settings, dry_run=dry_run)
     run = RunDir.create(settings, prefix="compare", run_id=run_id, dry_run=dry_run)
 
-    payload = run_comparison(names, pairs, settings, llm, run)
+    payload = run_comparison(pairs, settings, llm, run)
     for cond in payload["conditions"]:
-        typer.echo(
-            f"{cond['name']:<20} chrF++ {cond['chrf']:<8} BLEU {cond['bleu']:<8} "
-            f"calls {cond['calls']:<5} USD(cold) {cond['cost_usd_cold']}"
-        )
+        typer.echo(f"{cond['name']}  calls {cond['calls']}")
+        for name, status in cond["evaluation_status"].items():
+            if status["status"] == "completed":
+                typer.echo(f"{METRICS[name]} {cond[name]}  documents {status['n_docs']}")
+            else:
+                typer.echo(f"{METRICS[name]}: {status['status']} " + status.get("reason", ""))
     typer.echo(f"Table: {run.path / 'comparison.md'}")
+    if any(s["status"] == "failed" for c in payload["conditions"]
+           for s in c["evaluation_status"].values()):
+        raise typer.Exit(code=1)
 
 
 @app.command()
 def segment(
-    segmenter: str = typer.Option("structural", "--segmenter", help="structural or graft."),
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data"),
@@ -237,22 +493,59 @@ def segment(
     dry_run: bool = typer.Option(False, "--dry-run"),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Segment documents and score against gold when it exists."""
+    """Segment documents with GRAFT and score against gold when it exists."""
     from .pipelines.segment_pipeline import run_segmentation
 
-    settings = _settings(
-        config, experiment, source, target, segmenter=segmenter, model=model, provider=provider
-    )
+    settings = _settings(config, experiment, source, target, model=model, provider=provider)
     pairs = _load_docs(settings, data, portion, max_docs)
-    llm = build_llm(settings, dry_run=dry_run) if segmenter == "graft" else None
-    run = RunDir.create(settings, prefix=f"segment-{segmenter}", run_id=run_id, dry_run=dry_run)
+    llm = build_llm(settings, dry_run=dry_run)
+    run = RunDir.create(settings, prefix="segment-graft", run_id=run_id, dry_run=dry_run)
 
     extra = run_segmentation(pairs, settings, llm, run)
-    write_report(run, settings, [], None, llm.ledger if llm else None, extra=extra)
+    write_report(run, settings, [], None, llm.ledger, extra=extra)
     stats = extra["segmentation_stats"]
     typer.echo(
         f"{stats['n_documents']} documents, {stats['n_segments_total']} segments, "
         f"{stats['llm_calls_total']} LLM calls"
+    )
+    typer.echo(f"Report: {run.path / 'report.md'}")
+
+
+@app.command("build-graph")
+def build_graph(
+    config: str | None = typer.Option(None, "--config"),
+    experiment: list[str] | None = typer.Option(None, "--experiment"),
+    data: str | None = typer.Option(None, "--data"),
+    portion: str = typer.Option("dev", "--portion"),
+    source: str | None = typer.Option(None, "--source"),
+    target: str | None = typer.Option(None, "--target"),
+    model: str | None = typer.Option(None, "--model"),
+    provider: str | None = typer.Option(None, "--provider"),
+    max_docs: int | None = typer.Option(None, "--max-docs"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+) -> None:
+    """Build a discourse graph per document with GRAFT and score against gold when it exists."""
+    from .pipelines.graph_pipeline import run_graph_build
+
+    settings = _settings(config, experiment, source, target, model=model, provider=provider)
+    pairs = _load_docs(settings, data, portion, max_docs)
+    llm = build_llm(settings, dry_run=dry_run)
+    run = RunDir.create(settings, prefix="graph-graft", run_id=run_id, dry_run=dry_run)
+
+    extra = run_graph_build(pairs, settings, llm, run)
+    write_report(run, settings, [], None, llm.ledger, extra=extra)
+
+    stats = extra["graph_stats"]
+    typer.echo(
+        f"{stats['n_documents']} documents, {stats['n_edges_total']} edges, "
+        f"{stats['llm_calls_total']} LLM calls"
+    )
+    # The number that decides whether a DAG condition can beat a sliding
+    # window at all, printed where it cannot be missed.
+    typer.echo(
+        f"adjacent-only edges {stats['adjacent_only_share']:.1%}  |  "
+        f"segments with a non-adjacent parent {stats['share_with_nonadjacent_parent']:.1%}"
     )
     typer.echo(f"Report: {run.path / 'report.md'}")
 
@@ -322,6 +615,29 @@ def make_split(
         doc_ids, settings.paths.split_file, dev_fraction, settings.seed, overwrite
     )
     typer.echo(json.dumps(split, ensure_ascii=False, indent=2))
+
+
+@app.command("compare-terminology")
+def compare_terminology(
+    runs: list[str] = typer.Argument(..., help="Two or more completed run directories."),
+    out: str = typer.Option("terminology-comparison", "--out"),
+) -> None:
+    """Validate and compare completed terminology runs without rerunning them."""
+    from .evaluation.terminology_compare import (
+        compare_terminology_runs,
+        render_terminology_comparison,
+    )
+
+    payload = compare_terminology_runs(runs)
+    output = Path(out)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "comparison.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    (output / "comparison.md").write_text(
+        render_terminology_comparison(payload), encoding="utf-8"
+    )
+    typer.echo(f"Comparison: {output / 'comparison.md'}")
 
 
 @app.command("show-config")
@@ -396,8 +712,12 @@ def main() -> None:  # pragma: no cover
     outcome of a guard doing its job. Printing a stack trace for it makes a
     working safeguard look like a crash.
     """
+    from .graph.graft_edges import PairwiseCallBudgetError
+    from .io.runs import RunConfigurationError
     from .llm.base import LLMError
     from .llm.client import DryRunExhausted
+    from .pipelines.dag_translate import CheckpointCompatibilityError
+    from .pipelines.graph_pipeline import BaselineConfigurationError
 
     # SystemExit rather than typer.Exit: this is outside the Typer callback,
     # where typer.Exit is not translated into an exit code.
@@ -410,6 +730,10 @@ def main() -> None:  # pragma: no cover
             "to make these calls.",
             err=True,
         )
+        raise SystemExit(2) from None
+    except (PairwiseCallBudgetError, CheckpointCompatibilityError, RunConfigurationError,
+            BaselineConfigurationError) as exc:
+        typer.echo(f"\nRun stopped: {exc}", err=True)
         raise SystemExit(2) from None
     except LLMError as exc:
         typer.echo(f"\nLLM call failed: {exc}", err=True)

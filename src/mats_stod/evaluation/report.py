@@ -13,7 +13,7 @@ from typing import Any
 
 from ..config import Settings
 from ..io.runs import RunDir
-from ..llm.cost import CostLedger
+from ..llm.ledger import CallLedger
 from .metrics import CorpusScore, DocScore
 
 
@@ -23,11 +23,11 @@ def _table(headers: list[str], rows: list[list[Any]]) -> str:
     out = ["| " + " | ".join(headers) + " |"]
     out.append("|" + "|".join("---" for _ in headers) + "|")
     for row in rows:
-        out.append("| " + " | ".join(str(c) for c in row) + " |")
+        out.append("| " + " | ".join("" if c is None else str(c) for c in row) + " |")
     return "\n".join(out) + "\n"
 
 
-def models_used(ledger: CostLedger | None) -> str:
+def models_used(ledger: CallLedger | None) -> str:
     """The model or models this run actually called.
 
     Read from the ledger rather than from config, because the two can differ:
@@ -44,20 +44,17 @@ def build_results(
     settings: Settings,
     doc_scores: list[DocScore],
     corpus: CorpusScore | None,
-    ledger: CostLedger | None,
+    ledger: CallLedger | None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "run_name": settings.run_name,
         "direction": settings.langs.direction,
-        "strategy": settings.translation.strategy,
-        "segmenter": settings.segmentation.segmenter,
-        "edge_inferrer": settings.graph.edge_inferrer,
         "model": models_used(ledger),
         "model_configured": settings.llm.model,
         "corpus": asdict(corpus) if corpus else None,
         "documents": [asdict(d) for d in doc_scores],
-        "cost": ledger.summary() if ledger else None,
+        "calls": ledger.summary() if ledger else None,
         **(extra or {}),
     }
 
@@ -73,9 +70,6 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             ["setting", "value"],
             [
                 ["direction", results.get("direction")],
-                ["strategy", results.get("strategy")],
-                ["segmenter", results.get("segmenter")],
-                ["edge inferrer", results.get("edge_inferrer")],
                 ["model actually called", results.get("model")],
                 ["model in config", results.get("model_configured")],
                 ["primary metric", settings.evaluation.primary_metric],
@@ -87,28 +81,129 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
     corpus = results.get("corpus")
     if corpus:
         lines.append("\n## Corpus scores\n")
-        lines.append(
-            _table(
-                ["metric", "score", "documents"],
-                [
-                    ["chrF++", corpus["chrf"], corpus["n_docs"]],
-                    ["BLEU", corpus["bleu"], corpus["n_docs"]],
-                ],
-            )
-        )
+        rows = [[label, corpus[key], corpus["n_docs"]]
+                for key, label in (("chrf", "chrF++"), ("bleu", "BLEU"))
+                if corpus.get(key) is not None]
+        if "comet" in (corpus.get("extra") or {}):
+            rows.append(["COMET", corpus["extra"]["comet"], corpus["n_docs"]])
+        if "xcomet" in (corpus.get("extra") or {}):
+            rows.append(["xCOMET", corpus["extra"]["xcomet"], corpus["n_docs"]])
+        lines.append(_table(["metric", "score", "documents"], rows))
 
     docs = results.get("documents") or []
     if docs:
         lines.append("\n## Per-document scores\n")
+        has_comet = any("comet" in (d.get("extra") or {}) for d in docs)
+        has_xcomet = any("xcomet" in (d.get("extra") or {}) for d in docs)
+        basic = [(key, label) for key, label in (("chrf", "chrF++"), ("bleu", "BLEU"))
+                 if any(d.get(key) is not None for d in docs)]
+        headers = ["doc_id", *[label for _, label in basic], "hyp chars", "ref chars"]
+        if has_comet:
+            headers.append("COMET")
+        if has_xcomet:
+            headers += ["xCOMET", "minor", "major", "critical"]
+        rows = []
+        for d in docs:
+            extra = d.get("extra") or {}
+            row = [d["doc_id"], *[d.get(key) for key, _ in basic],
+                   d["n_chars_hyp"], d["n_chars_ref"]]
+            if has_comet:
+                row.append(extra.get("comet", ""))
+            if has_xcomet:
+                row += [
+                    extra.get("xcomet", ""),
+                    extra.get("xcomet_minor", ""),
+                    extra.get("xcomet_major", ""),
+                    extra.get("xcomet_critical", ""),
+                ]
+            rows.append(row)
+        lines.append(_table(headers, rows))
+
+    statuses = results.get("evaluation_status")
+    if statuses:
+        lines.append("\n## Evaluation status\n")
+        lines.append(_table(
+            ["metric", "status", "documents", "model", "reason"],
+            [[name, s["status"], s["n_docs"], s.get("model", ""), s.get("reason", "")]
+             for name, s in statuses.items()],
+        ))
+        missing = sorted({doc for s in statuses.values() for doc in s["skipped_documents"]})
+        if missing:
+            lines.append(f"\nDocuments without references: {', '.join(missing)}\n")
+
+    input_summary = results.get("input_summary")
+    if input_summary:
+        if corpus is None and input_summary["source_only_documents"] == input_summary[
+            "translated_documents"
+        ]:
+            lines.append("\nCorpus evaluation: unavailable — no reference files\n")
+        lines.append("\n## Translation inputs\n")
         lines.append(
             _table(
-                ["doc_id", "chrF++", "BLEU", "hyp chars", "ref chars"],
+                ["measure", "value"],
                 [
-                    [d["doc_id"], d["chrf"], d["bleu"], d["n_chars_hyp"], d["n_chars_ref"]]
-                    for d in docs
+                    ["input directory", input_summary["input_directory"]],
+                    ["discovered folders", input_summary["discovered_folders"]],
+                    ["valid folders", input_summary["valid_folders"]],
+                    ["selected folders", input_summary["selected_folders"]],
+                    ["translated documents", input_summary["translated_documents"]],
+                    ["evaluated documents", input_summary["evaluated_documents"]],
+                    ["source-only documents", input_summary["source_only_documents"]],
                 ],
             )
         )
+        skipped = input_summary.get("skipped_folders") or []
+        if skipped:
+            lines.append("\nSkipped folders:\n")
+            lines.append(
+                _table(
+                    ["folder", "reason"],
+                    [[item["doc_id"], item["reason"]] for item in skipped],
+                )
+            )
+
+    term_eval = results.get("terminology_evaluation")
+    if term_eval:
+        lines.append("\n## Terminology evaluation\n")
+        identification = term_eval["identification"]
+        resolution = term_eval["resolution"]
+        recovery = term_eval["recovery"]
+        realization = term_eval["target_realization"]
+        lines.append(_table(
+            ["measure", "value"],
+            [
+                ["method", results.get("terminology_method")],
+                ["gold documents", term_eval["documents"]],
+                ["identification precision", identification["precision"]],
+                ["identification recall", identification["recall"]],
+                ["identification F1", identification["f1"]],
+                ["resolution precision", resolution["precision"]],
+                ["resolution recall", resolution["recall"]],
+                ["false glossary mappings", resolution["false_mappings"]],
+                ["recovery recall", recovery["recall"]],
+                ["target realization accuracy", realization["accuracy"]],
+            ],
+        ))
+
+    term_ops = results.get("terminology_operational")
+    if term_ops:
+        lines.append("\n## Terminology operations\n")
+        rows = [
+            ["method", results.get("terminology_method")],
+            ["candidates", term_ops["candidates"]],
+            ["approved matches", term_ops["matches"]],
+            ["unmatched candidates", term_ops["unmatched"]],
+            ["latency s", term_ops["latency_s"]],
+        ]
+        rows.extend(
+            [f"resolved: {method}", count]
+            for method, count in term_ops["resolution_methods"].items()
+        )
+        rows.extend(
+            [f"source form: {kind}", count]
+            for kind, count in term_ops.get("source_term_kinds", {}).items()
+        )
+        lines.append(_table(["measure", "value"], rows))
 
     seg_stats = results.get("segmentation_stats")
     if seg_stats:
@@ -153,44 +248,31 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             )
         )
 
-    cost = results.get("cost")
-    if cost:
-        lines.append("\n## Cost\n")
+    calls = results.get("calls")
+    if calls:
+        lines.append("\n## LLM calls\n")
         lines.append(
             _table(
                 ["measure", "value"],
                 [
-                    ["LLM calls", cost["calls"]],
-                    ["cache hits", cost["cache_hits"]],
-                    ["tokens in (billed)", cost["tokens_in_billed"]],
-                    ["tokens out (billed)", cost["tokens_out_billed"]],
-                    ["USD spent this run", cost["cost_usd_billed"]],
-                    ["USD from a cold cache", cost["cost_usd_cold"]],
+                    ["logical requests", calls.get("logical_requests", calls["calls"])],
+                    ["completed responses", calls["calls"]],
+                    ["provider calls", calls.get("provider_calls", "not recorded")],
+                    ["cache hits", calls["cache_hits"]],
+                    ["tokens in (billed)", calls["tokens_in_billed"]],
+                    ["tokens out (billed)", calls["tokens_out_billed"]],
                 ],
             )
         )
-        unpriced = cost.get("models_without_prices") or []
-        if unpriced:
-            lines.append(
-                "\n> **The cost above is incomplete.** No price is configured for "
-                f"{', '.join(unpriced)}, so those calls counted as zero. Add them under "
-                "`llm.prices_usd_per_mtok` in the config. Token counts are unaffected.\n"
-            )
-        by_purpose = cost.get("by_purpose") or {}
+        lines.append(calls.get("accounting_scope", "") + "\n")
+        by_purpose = calls.get("by_purpose") or {}
         if by_purpose:
             lines.append("\nBy purpose:\n")
             lines.append(
                 _table(
-                    ["purpose", "calls", "cached", "tokens in", "tokens out", "USD cold"],
+                    ["purpose", "calls", "cached", "tokens in", "tokens out"],
                     [
-                        [
-                            k,
-                            v["calls"],
-                            v["cached"],
-                            v["tokens_in"],
-                            v["tokens_out"],
-                            round(v["cost_usd_cold"], 6),
-                        ]
+                        [k, v["calls"], v["cached"], v["tokens_in"], v["tokens_out"]]
                         for k, v in sorted(by_purpose.items())
                     ],
                 )
@@ -213,7 +295,7 @@ def write_report(
     settings: Settings,
     doc_scores: list[DocScore],
     corpus: CorpusScore | None,
-    ledger: CostLedger | None,
+    ledger: CallLedger | None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write results.json and report.md into the run directory."""

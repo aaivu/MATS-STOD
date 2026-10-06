@@ -33,16 +33,4 @@ def build_parser(name: str) -> LayoutParser:
         from .plaintext import PlainTextParser
 
         return PlainTextParser()
-    if name in {"markdown", "md"}:
-        from .markdown import MarkdownParser
-
-        return MarkdownParser()
-    if name == "pdf":
-        from .pdf import PdfParser
-
-        return PdfParser()
-    if name == "docx":
-        from .docx import DocxParser
-
-        return DocxParser()
     raise ValueError(f"unknown parser: {name!r}")

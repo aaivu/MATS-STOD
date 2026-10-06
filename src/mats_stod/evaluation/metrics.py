@@ -20,8 +20,8 @@ from ..config import EvaluationSettings
 @dataclass
 class DocScore:
     doc_id: str
-    chrf: float
-    bleu: float
+    chrf: float | None
+    bleu: float | None
     n_chars_hyp: int
     n_chars_ref: int
     extra: dict[str, float] = field(default_factory=dict)
@@ -29,20 +29,14 @@ class DocScore:
 
 @dataclass
 class CorpusScore:
-    chrf: float
-    bleu: float
+    chrf: float | None
+    bleu: float | None
     n_docs: int
     extra: dict[str, float] = field(default_factory=dict)
 
 
 class LearnedMetric(Protocol):
-    """Extension point for COMET or a fine-tuned estimator.
-
-    Declared now so the report writer has a stable place to put the column,
-    but deliberately not installed: COMET needs a GPU-sized download that this
-    machine cannot host, and an unvalidated learned metric for Sinhala-Tamil
-    would be worse than no number.
-    """
+    """Score-only learned metric interface; explainable adapters also expose spans."""
 
     name: str
 
@@ -70,12 +64,12 @@ def score_document(
     """Score one document as a single segment (document-level scoring)."""
     hyp = hypothesis.strip()
     ref = reference.strip()
-    chrf = _chrf(settings).corpus_score([hyp], [[ref]]).score
-    bleu = _bleu(settings).corpus_score([hyp], [[ref]]).score
+    chrf = _chrf(settings).corpus_score([hyp], [[ref]]).score if settings.chrf_enabled else None
+    bleu = _bleu(settings).corpus_score([hyp], [[ref]]).score if settings.bleu_enabled else None
     return DocScore(
         doc_id=doc_id,
-        chrf=round(chrf, 4),
-        bleu=round(bleu, 4),
+        chrf=round(chrf, 4) if chrf is not None else None,
+        bleu=round(bleu, 4) if bleu is not None else None,
         n_chars_hyp=len(hyp),
         n_chars_ref=len(ref),
     )
@@ -93,9 +87,10 @@ def score_corpus(
         raise ValueError("hypotheses and references differ in length")
     hyps = [h.strip() for h in hypotheses]
     refs = [[r.strip() for r in references]]
-    chrf = _chrf(settings).corpus_score(hyps, refs).score
-    bleu = _bleu(settings).corpus_score(hyps, refs).score
-    return CorpusScore(chrf=round(chrf, 4), bleu=round(bleu, 4), n_docs=len(hyps))
+    chrf = _chrf(settings).corpus_score(hyps, refs).score if settings.chrf_enabled else None
+    bleu = _bleu(settings).corpus_score(hyps, refs).score if settings.bleu_enabled else None
+    return CorpusScore(chrf=round(chrf, 4) if chrf is not None else None,
+                       bleu=round(bleu, 4) if bleu is not None else None, n_docs=len(hyps))
 
 
 def paired_bootstrap(

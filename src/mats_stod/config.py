@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .schemas import EDGE_TYPES
 
@@ -63,19 +63,6 @@ class LLMSettings(BaseModel):
     # only fallbacks so a config can pin a project for reproducibility.
     project: str | None = None
     location: str = "us-central1"
-    #: USD per million tokens. Used for the cost ledger only; wrong numbers
-    #: make the ledger wrong, never the translation. A model absent from this
-    #: table is reported as unpriced, not as free.
-    prices_usd_per_mtok: dict[str, dict[str, float]] = Field(
-        default_factory=lambda: {
-            "gemini-2.5-flash": {"input": 0.30, "output": 2.50},
-            "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40},
-            "fake": {"input": 0.0, "output": 0.0},
-        }
-    )
-
-    def price_for(self, model: str) -> dict[str, float]:
-        return self.prices_usd_per_mtok.get(model, {"input": 0.0, "output": 0.0})
 
 
 class SentenceSplitSettings(BaseModel):
@@ -109,13 +96,12 @@ class SentenceSplitSettings(BaseModel):
 
 
 class SegmentationSettings(BaseModel):
-    segmenter: str = "structural"  # structural | graft
     min_segment_chars: int = 40
     max_segment_chars: int = 1200
     #: GRAFT's max_discourse_length analogue: a hard cap that forces a
     #: boundary regardless of what the LLM answers, so one runaway "yes" chain
     #: cannot swallow a document.
-    max_discourse_chars: int = 2048
+    max_discourse_chars: int | None = Field(default=None, gt=0)
     merge_short_blocks: bool = True
     split_long_blocks: bool = True
     #: Segment types that are never grown across by the GRAFT segmenter.
@@ -123,7 +109,7 @@ class SegmentationSettings(BaseModel):
         default_factory=lambda: ["heading", "list_item", "table_cell", "caption"]
     )
     sentences: SentenceSplitSettings = Field(default_factory=SentenceSplitSettings)
-    prompt_version: str = "discourse_v1"
+    prompt_version: str = "discourse/v1"
     boundary_tolerance_chars: int = 2
     #: Output cap for one yes/no decision. Small, but not so small that a
     #: model which prefixes its answer gets truncated.
@@ -136,18 +122,25 @@ class SegmentationSettings(BaseModel):
 
 
 class GraphSettings(BaseModel):
-    edge_inferrer: str = "graft"  # graft | predecessor | tfidf | none
     edge_types: list[str] = Field(default_factory=lambda: list(EDGE_TYPES))
-    max_parents: int = 4
+    max_parents: int = 0
+    parent_selection: Literal["nearest_by_order"] = "nearest_by_order"
     #: GRAFT's edge agent is quadratic. This is the per-document ceiling on
     #: pairwise calls; exceeding it aborts rather than silently spending the
     #: token budget.
-    max_pairwise_calls_per_doc: int = 4000
+    max_pairwise_calls_per_doc: int = Field(default=4000, ge=0)
     #: null keeps GRAFT faithful (every earlier segment is a candidate).
-    max_pair_distance: int | None = None
-    tfidf_threshold: float = 0.8
+    max_pair_distance: int | None = Field(default=None, ge=0)
     transitive_reduction: bool = False
-    prompt_version: str = "edge_v1"
+    prompt_version: str = "edge/v1"
+    #: GRAFT's edge agent answers in one word. The cap is a little larger so a
+    #: model that replies "Yes." rather than "yes" is not truncated.
+    decision_max_tokens: int = 16
+    #: 0 disables reasoning for the yes/no call. Without this a thinking model
+    #: spends the whole output budget reasoning and returns nothing, which
+    #: would silently turn every pair into "not connected" and produce an
+    #: edgeless graph that still looks like a successful run.
+    decision_thinking_budget: int | None = 0
 
     @field_validator("edge_types")
     @classmethod
@@ -172,24 +165,51 @@ class ProtectSettings(BaseModel):
 
 
 class TranslationSettings(BaseModel):
-    strategy: str = "B1_isolated"
-    prompt_version: str = "translate_v1"
+    condition: Literal["graft_baseline", "dag_raw_context"] = "graft_baseline"
+    prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
-    window_k: int = 3
-    #: B0 falls back to fixed chunks above this; recorded when it happens.
-    full_doc_token_limit: int = 12000
-    chunk_token_size: int = 4000
     #: Rough characters-per-token for Sinhala/Tamil used only for budgeting
     #: decisions, never for reported token counts.
-    chars_per_token_estimate: float = 2.5
-    context_token_budget: int = 2000
-    dag_context_depth: int = 2
+    chars_per_token_estimate: float = Field(default=2.5, gt=0)
+    #: Token budget for the context shown alongside a segment. The furthest
+    #: (earliest-order) ancestor is dropped first until the rendered context
+    #: fits.
+    context_token_budget: int = Field(default=2000, ge=0)
+    #: How many hops up the discourse graph's parent edges a segment's
+    #: context reaches (DiscourseGraph.ancestors' max_depth).
+    dag_context_depth: int = Field(default=2, ge=0)
     retry_on_parse_failure: int = 1
     protect: ProtectSettings = Field(default_factory=ProtectSettings)
 
 
+class MemorySettings(BaseModel):
+    prompt_version: str = "memory/v1"
+    max_output_tokens: int = Field(default=4096, gt=0)
+    #: Memory extraction is a bounded structured task. Disable Gemini's
+    #: optional reasoning so it cannot consume the response budget before the
+    #: JSON object is complete.
+    thinking_budget: int | None = 0
+    retry_on_parse_failure: int = Field(default=1, ge=0)
+    # Operational estimate for complete input + reserved output, not truncation.
+    request_token_limit: int = Field(default=32000, gt=0)
+
+
+class TerminologySettings(BaseModel):
+    enabled: bool = True
+    method: Literal["llm_exact", "python_scan", "llm_lookup_form", "hybrid"] = "hybrid"
+    glossary_path: str = "data/glossaries/dummy_government.si-ta.json"
+    prompt_version: str = "terminology_v1"
+    max_output_tokens: int = Field(default=1024, gt=0)
+    thinking_budget: int | None = 0
+    retry_on_parse_failure: int = Field(default=1, ge=0)
+    request_token_limit: int = Field(default=32000, gt=0)
+    enforcement: Literal["preferred_with_inflection"] = "preferred_with_inflection"
+
+
 class EvaluationSettings(BaseModel):
     primary_metric: str = "chrf++"
+    chrf_enabled: bool = True
+    bleu_enabled: bool = True
     #: sacrebleu has no Sinhala or Tamil word tokeniser; see DECISIONS.md.
     bleu_tokenize: str = "none"
     chrf_word_order: int = 2
@@ -197,13 +217,34 @@ class EvaluationSettings(BaseModel):
     chrf_beta: int = 2
     bootstrap_resamples: int = 1000
     bootstrap_seed: int = 12345
+    comet_enabled: bool = False
+    comet_model: str = "Unbabel/wmt22-comet-da"
+    comet_batch_size: int = Field(default=8, gt=0)
+    comet_gpus: int = Field(default=0, ge=0)
+    xcomet_enabled: bool = False
+    xcomet_model: str = "myyycroft/XCOMET-lite"
+    xcomet_batch_size: int = Field(default=8, gt=0)
+    xcomet_gpus: int = Field(default=0, ge=0)  # 0 = CPU
+    xcomet_lite_repo: str = "vendor/xCOMET-lite"
 
+    @model_validator(mode="after")
+    def validate_primary(self) -> EvaluationSettings:
+        primary = {"chrf++": "chrf", "chrf": "chrf", "bleu": "bleu",
+                   "comet": "comet", "xcomet": "xcomet"}.get(self.primary_metric.lower())
+        if primary is None:
+            raise ValueError("primary_metric must be chrf++, bleu, comet or xcomet")
+        enabled = [name for name in ("chrf", "bleu", "comet", "xcomet")
+                   if getattr(self, f"{name}_enabled")]
+        if enabled and primary not in enabled:
+            raise ValueError("primary_metric must be enabled (or disable all metrics)")
+        return self
 
 class PathSettings(BaseModel):
     parallel: str = "data/parallel"
     samples: str = "data/samples"
     gold_segmentation: str = "data/gold/segmentation"
     gold_edges: str = "data/gold/edges"
+    gold_terminology: str = "data/gold/terminology"
     runs: str = "runs"
     split_file: str = "data/splits.json"
 
@@ -218,6 +259,8 @@ class Settings(BaseModel):
     segmentation: SegmentationSettings = Field(default_factory=SegmentationSettings)
     graph: GraphSettings = Field(default_factory=GraphSettings)
     translation: TranslationSettings = Field(default_factory=TranslationSettings)
+    memory: MemorySettings = Field(default_factory=MemorySettings)
+    terminology: TerminologySettings = Field(default_factory=TerminologySettings)
     evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
     paths: PathSettings = Field(default_factory=PathSettings)
 

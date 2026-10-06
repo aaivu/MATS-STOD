@@ -172,6 +172,10 @@ and what it would cost from an empty cache.
 *Alternative rejected.* Reporting only actual spend.
 **Reason.** The write-up needs the cost of the method, not the cost of the
 fifth re-run of it.
+**Status update (2026-09-19).** USD cost tracking was removed for the initial
+implementation stage; `llm/cost.py` was renamed to `llm/ledger.py` and now
+reports only calls, cache hits and token counts. Reinstating a cost figure
+means restoring a price table and the billed/cold split described here.
 
 ### D16. An unpriced model is reported, not counted as free
 
@@ -183,6 +187,9 @@ which is what the code did at first.
 **Reason.** Model names change faster than a config file does. A run on a new
 model printed "USD spent 0.0" while really spending money, which is a false
 statement in a report that will be defended.
+**Status update (2026-09-19).** Superseded by the removal described in D15:
+with no price table, there is nothing to be unpriced. The underlying risk this
+guarded against still applies if pricing returns.
 
 ### D17. A dry run raises rather than inventing an answer
 
@@ -255,6 +262,14 @@ not via `StructuralSegmenter`.
 **Reason.** The baselines are the control. If improving structural segmentation
 also improved the baseline it is measured against, the comparison would move
 under its own feet.
+**Status update (2026-09-19).** B1, B2 and `StructuralSegmenter` were removed
+to keep the initial implementation stage to GRAFT only; `NaiveParagraphSegmenter`
+went with them. Only B0 (whole document) remains. This decision's reasoning
+still applies and should be reinstated if B1/B2 return for comparison.
+**Status update (2026-09-20).** B0 was also removed (see D32): there is no
+baseline condition left in the codebase at all, only D1. This decision's
+reasoning is dormant, not void, and applies again to whichever baseline is
+reintroduced as the ablation's control.
 
 ### D25. LangGraph is not used in Phase A or in segmentation
 
@@ -264,6 +279,10 @@ checkpointing.
 *Alternative rejected.* Building everything as graphs for uniformity.
 **Reason.** A loop over paragraphs has no branching. Wrapping it in a state
 machine would add a dependency and explain nothing.
+**Status update (2026-09-20).** The DAG translation pipeline now exists
+(D32) and follows this decision as written: a `StateGraph` with one node per
+segment, wired from the discourse graph's own edges, checkpointed to SQLite.
+Segmentation and edge inference remain plain functions, unchanged.
 
 ### D26. Sentence splitting is rule-based with an abbreviation lookahead
 
@@ -285,7 +304,95 @@ releases; `uv` pins it without touching the system installation.
 
 ---
 
-## Deferred, with the consequence recorded
+### D29. The edge-inferrer registry names every inferrer before any exists
+
+**Decision.** `build_edge_inferrer` lists all four names (`graft`,
+`predecessor`, `tfidf`, `none`) from the first commit. An inferrer that is
+named but not yet written raises `NotImplementedError` naming the file to
+create.
+*Alternative rejected.* Adding each name to the registry as its inferrer
+lands.
+**Reason.** The inferrers are being written by different people at the same
+time. If each one had to add its own branch to the registry, every inferrer
+would touch the same function and every merge would conflict on it. Naming
+them all up front means a new inferrer is a new file and nothing else. The
+error message is part of the contract, so it is covered by a test.
+**Status update (2026-09-19).** `predecessor`, `tfidf` and `none` were never
+built and were dropped from `graph/edge_inference.py`, along with
+`build_edge_inferrer` itself: with only `graft` left, the registry was a
+pass-through and `graph_pipeline.py` now constructs `GraftPairwiseEdgeInferrer`
+directly. The `EdgeInferrer` interface stays, so a future comparison inferrer
+is a new class and one call-site change, not a registry redesign.
+
+### D30. The parent cap keeps the nearest parents by reading order
+
+**Decision.** When a segment has more than `graph.max_parents` parents, the
+ones kept are those closest to it in reading order. The rule is named in
+`assemble.PARENT_CAP_RULE` and written into every graph's metadata.
+*Alternative rejected.* Ranking parents by edge confidence.
+**Reason.** GRAFT's edge agent answers one yes/no question and returns no
+confidence (D6), so there is no score to rank by. Distance is the only
+signal available.
+**Consequence, which must be stated in any report:** the cap discards the
+most distant parents first, and those are exactly the dependencies a sliding
+window cannot supply. A cap set too low therefore removes the effect D1 is
+meant to demonstrate before it can be measured. `max_parents` is a config
+value so this can be run as an ablation rather than assumed.
+
+### D31. Transitive reduction is off by default
+
+**Decision.** `graph.transitive_reduction` defaults to false; the assembled
+graph keeps edges that a longer path already implies.
+*Alternative rejected.* Reducing by default for a cleaner graph.
+**Reason.** Reduction removes short-range edges whenever a longer path exists
+between the same pair. Those short-range edges are the ones a sliding window
+would also have supplied, so removing them changes what D1 is being credited
+for. It is a legitimate ablation and a genuine help when reading a diagram,
+but it is not tidying, so it is not the default.
+
+### D32. B0 is removed; D1 (DAG-context translation) is the only translation condition
+
+**Decision.** `WholeDocumentSegmenter`, `B0FullDocument`, `chunk_document` and
+`pipelines/baseline.py` are deleted rather than kept alongside D1.
+`pipelines/dag_translate.py` segments with GRAFT, builds the discourse graph
+exactly as `build-graph` does, and translates it as a LangGraph `StateGraph`
+with one node per segment, wired from the graph's own edges (D25): a node
+fires once every segment it depends on has translated, receiving those
+translations as context (`translation.dag_context_depth` hops up
+`DiscourseGraph.ancestors`, budgeted by `translation.context_token_budget`,
+in `translation.context.build_dag_context`). Independent segments fall into
+the same superstep and translate concurrently. Progress checkpoints to
+`checkpoints.sqlite` in the run directory, keyed by document, so a run
+resumed with the same `--run-id` does not re-translate completed segments.
+*Alternative rejected.* Keeping B0 running alongside D1 as the ablation's
+control, per M4's original framing ("DAG-context translation and the
+ablation").
+**Reason.** Explicit project decision: a baseline kept only for a future
+comparison, with no comparison yet run, is unused code paid for on every
+change to `Segment`, `TranslationRecord` or the translation prompt. D24's
+reasoning for a baseline stays valid and is recorded there as dormant; it
+reactivates once an ablation actually needs a control to run against, at
+which point a baseline is added back deliberately rather than dragged along
+speculatively.
+**Consequence, which must be stated in any report:** there is currently no
+in-repo comparison point for whether D1's graph-scoped context beats
+translating each segment alone or beats a whole-document prompt. Numbers
+from D1 are reported on their own until M4 reintroduces a control.
+
+### D33. Resuming a LangGraph thread requires invoking it with `None`, not a fresh initial state
+
+**Decision.** `dag_translate.translate_document` checks
+`checkpointer.get_tuple(config)` before invoking: an existing checkpoint means
+`app.invoke(None, config=config)`; none means `app.invoke({"records": {}}, config=config)`.
+*Alternative rejected.* Always invoking with `{"records": {}}` and trusting
+the checkpointer to merge it against saved state.
+**Reason.** It does not: `StateGraph.invoke` treats a non-`None` input as a
+new run and starts the thread over, silently discarding the checkpoint and
+re-translating every segment, LLM cache or not. This was caught by measuring
+call counts across a simulated crash-and-resume in a fixed test
+(`test_dag_resumes_from_checkpoint_after_a_crash`) before it could surface as
+a quietly expensive re-run in production; the failure mode produces no error,
+only extra calls, so nothing but a call-count assertion catches it.
 
 ### D28. Layout extraction is deferred
 

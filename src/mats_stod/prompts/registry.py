@@ -27,7 +27,7 @@ def _env() -> Environment:
 
 
 def render(version: str, **slots: object) -> str:
-    """Render a versioned prompt template by name, e.g. "translate_v1"."""
+    """Render a versioned prompt template by name, e.g. "translate/v1"."""
     template = _env().get_template(f"{version}.jinja")
     return template.render(**slots).strip()
 
@@ -38,4 +38,7 @@ def prompt_text(version: str) -> str:
 
 
 def available() -> list[str]:
-    return sorted(p.stem for p in PROMPT_DIR.glob("*.jinja"))
+    return sorted(
+        p.relative_to(PROMPT_DIR).with_suffix("").as_posix()
+        for p in PROMPT_DIR.rglob("*.jinja")
+    )

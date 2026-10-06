@@ -8,15 +8,19 @@ records what happened rather than pretending it did not.
 
 from __future__ import annotations
 
+import json
 import time
 
 from ..config import Settings
-from ..llm.base import Message, ParseError, parse_json_response
+from ..llm.base import LLMError, Message, ParseError, parse_json_response
 from ..llm.client import CachedLLM
 from ..prompts.registry import render
 from ..schemas import Segment, TranslationRecord
+from ..terminology.models import TerminologyRecord
 from . import protect
 from .context import ContextBlock
+from .linebreaks import LINEBREAK_TOKEN, mask_linebreaks, unmask_linebreaks
+from .memory import check_request_capacity
 
 #: Structured-output schema. Providers that support it are constrained; the
 #: others still see the instruction in the prompt.
@@ -34,7 +38,13 @@ class Translator:
         self.settings = settings
         self.llm = llm
 
-    def build_prompt(self, source_text: str, context: ContextBlock) -> str:
+    def build_prompt(
+        self,
+        source_text: str,
+        context: ContextBlock,
+        terminology: TerminologyRecord | None = None,
+    ) -> str:
+        terminology_payload = terminology.prompt_payload() if terminology is not None else []
         return render(
             self.settings.translation.prompt_version,
             source_lang=self.settings.langs.source_name,
@@ -42,6 +52,13 @@ class Translator:
             domain_note=self.settings.translation.domain_note,
             context_block=context.text,
             segment=source_text,
+            linebreak_token=LINEBREAK_TOKEN,
+            context_mode=self.settings.translation.condition,
+            terminology_block=(
+                json.dumps(terminology_payload, ensure_ascii=False, sort_keys=True)
+                if terminology_payload
+                else ""
+            ),
         )
 
     def translate_segment(
@@ -49,11 +66,18 @@ class Translator:
         segment: Segment,
         context: ContextBlock,
         strategy_name: str,
+        terminology: TerminologyRecord | None = None,
     ) -> TranslationRecord:
-        prompt = self.build_prompt(segment.text, context)
+        # Newlines inside the segment (paragraph breaks, letter-header lines,
+        # list rows) survive as literal characters up to this point, but a
+        # model asked to translate and return JSON has no reason to keep them
+        # in place. Masking them as an opaque token round-trips them intact
+        # instead of relying on the model's judgement.
+        prompt = self.build_prompt(mask_linebreaks(segment.text), context, terminology)
         started = time.perf_counter()
         text, tokens_in, tokens_out, cached, parse_flags = self._call_with_retry(prompt)
         elapsed = time.perf_counter() - started
+        text = unmask_linebreaks(text)
 
         flags = list(parse_flags)
         report = protect.check(segment.text, text, self.settings.translation.protect)
@@ -72,7 +96,23 @@ class Translator:
             cached=cached,
             latency_s=round(elapsed, 3),
             flags=flags,
-            metadata={"context_truncated": context.truncated},
+            metadata={
+                "context_truncated": context.truncated,
+                "context_selected_seg_ids": context.selected_seg_ids,
+                "context_dropped_seg_ids": context.dropped_seg_ids,
+                "context_estimated_tokens_before": context.estimated_tokens_before,
+                "context_estimated_tokens_after": context.estimated_tokens_after,
+                "context_empty_reason": context.empty_reason,
+                "terminology_entry_ids": (
+                    list(dict.fromkeys(match.entry_id for match in terminology.matches))
+                    if terminology is not None
+                    else []
+                ),
+                "terminology_pairs": (
+                    terminology.prompt_payload() if terminology is not None else []
+                ),
+                "prompt": prompt,
+            },
         )
 
     def _call_with_retry(self, prompt: str) -> tuple[str, int, int, bool, list[str]]:
@@ -96,6 +136,8 @@ class Translator:
                     + '\n\nYour previous answer could not be parsed. Return only a JSON '
                     'object of the form {"translation": "..."}.'
                 )
+            if self.settings.translation.condition == "graft_baseline":
+                check_request_capacity(body, self.settings.llm.max_output_tokens, self.settings)
             response = self.llm.complete(
                 [Message("user", body)],
                 schema=TRANSLATION_SCHEMA,
@@ -114,9 +156,18 @@ class Translator:
                 raise ParseError("translation value is empty")
             except ParseError as exc:
                 flags.append(f"parse_failure_attempt_{attempt + 1}: {exc}")
+                if self.settings.translation.condition == "graft_baseline":
+                    self.llm.discard_invalid(
+                        [Message("user", body)],
+                        schema=TRANSLATION_SCHEMA,
+                        max_output_tokens=self.settings.llm.max_output_tokens,
+                        temperature=self.settings.llm.temperature,
+                    )
 
         # Every attempt failed to produce JSON. Fall back to the raw text so
         # the pipeline continues and the failure is visible in the record,
         # rather than losing the document to an exception.
         flags.append("fell_back_to_raw_text")
+        if self.settings.translation.condition == "graft_baseline":
+            raise LLMError("Baseline translation failed JSON validation; refusing raw fallback.")
         return last_text.strip(), tokens_in, tokens_out, cached, flags

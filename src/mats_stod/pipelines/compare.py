@@ -1,101 +1,107 @@
-"""Strategy comparison.
-
-Runs several conditions over the same documents with the same model and the
-same prompt, and puts the numbers in one table. Anything that differs between
-conditions other than the context strategy is a confound, so the loop builds
-each condition from the same `Settings` object with only the strategy changed.
-"""
+"""Score and tabulate the configured baseline or raw-context condition."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
+from langgraph.checkpoint.sqlite import SqliteSaver
+
 from ..config import Settings
-from ..evaluation.metrics import score_corpus, score_document
-from ..evaluation.report import _table, models_used
+from ..evaluation.report import _table, models_used, write_report
+from ..evaluation.runner import EvaluationDocument, evaluate_documents
 from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..llm.client import CachedLLM
-from ..llm.cost import CostLedger
-from ..translation.context import build_strategy
-from .baseline import translate_document, write_document_artifacts
+from ..llm.ledger import CallLedger
+from .dag_translate import (
+    checkpoint_path,
+    strategy_name,
+    translate_document,
+    write_document_artifacts,
+)
 
 
 @dataclass
 class ConditionResult:
     name: str
-    chrf: float
-    bleu: float
+    chrf: float | None
+    bleu: float | None
     n_docs: int
     calls: int
     cache_hits: int
     tokens_in: int
     tokens_out: int
-    cost_usd_cold: float
-    cost_usd_billed: float
     latency_s: float
     flagged_segments: int
+    comet: float | None = None
+    xcomet: float | None = None
+    evaluation_status: dict[str, Any] = field(default_factory=dict)
+    logical_requests: int = 0
+    provider_calls: int = 0
+    calls_by_purpose: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
 
 def run_condition(
-    strategy_name: str,
     pairs: list[DocPair],
     settings: Settings,
     llm: CachedLLM,
     run: RunDir,
 ) -> ConditionResult:
-    """Run one condition and score it."""
-    strat_settings = settings.model_copy(deep=True)
-    strat_settings.translation.strategy = strategy_name
-    strategy = build_strategy(strategy_name, strat_settings)
-
-    # A fresh ledger per condition so cost is attributed correctly even though
-    # the conditions share one cache.
+    """Run the configured condition and score completed documents only."""
+    # A fresh ledger slice so this condition's counts are attributed correctly
+    # even though it shares the run's cache with anything else in the run.
     before = len(llm.ledger.calls)
+    requests_before = len(llm.ledger.request_purposes)
+    providers_before = len(llm.ledger.provider_purposes)
 
-    hyps: list[str] = []
-    refs: list[str] = []
-    doc_scores = []
-    notes: list[str] = []
+    condition = strategy_name(settings)
+    sub = run.subdir(f"conditions/{condition}")
+    cond_run = RunDir(sub, settings, dry_run=run.dry_run)
+
+    documents = []
     flagged = 0
 
-    for pair in pairs:
-        result = translate_document(pair, strat_settings, llm, strategy)
-        sub = run.subdir(f"conditions/{strategy.name}")
-        cond_run = RunDir(sub, strat_settings, dry_run=run.dry_run)
-        write_document_artifacts(cond_run, result)
-        hyps.append(result.output_text)
-        refs.append(result.reference_text)
-        doc_scores.append(
-            score_document(
-                pair.doc_id, result.output_text, pair.reference_text, settings.evaluation
-            )
-        )
-        notes.extend(result.notes)
-        flagged += int(result.stats.get("n_flagged_segments", 0))
+    with SqliteSaver.from_conn_string(str(checkpoint_path(cond_run))) as checkpointer:
+        for pair in pairs:
+            try:
+                result = translate_document(pair, settings, llm, checkpointer,
+                                            evaluate=not run.dry_run)
+            except Exception as exc:
+                cond_run.log("document_failed", doc_id=pair.doc_id,
+                             condition=settings.translation.condition,
+                             error_type=type(exc).__name__, error=str(exc))
+                raise
+            write_document_artifacts(cond_run, result)
+            documents.append(EvaluationDocument(pair.doc_id, result.output_text,
+                                                pair.reference_text, pair.source_text))
+            flagged += int(result.stats.get("n_flagged_segments", 0))
 
-    corpus = score_corpus(hyps, refs, settings.evaluation)
-    slice_ledger = CostLedger(
-        prices_usd_per_mtok=settings.llm.prices_usd_per_mtok,
-        calls=llm.ledger.calls[before:],
-    )
+    evaluation = evaluate_documents(documents, settings.evaluation, dry_run=run.dry_run)
+    corpus = evaluation.corpus
+    slice_ledger = CallLedger(calls=llm.ledger.calls[before:])
+    write_report(cond_run, settings, evaluation.documents, corpus, slice_ledger,
+                 extra=evaluation.report_extra())
 
     return ConditionResult(
-        name=strategy.name,
-        chrf=corpus.chrf,
-        bleu=corpus.bleu,
+        name=condition,
+        chrf=corpus.chrf if corpus else None,
+        bleu=corpus.bleu if corpus else None,
         n_docs=len(pairs),
         calls=slice_ledger.n_calls,
         cache_hits=slice_ledger.n_cached,
         tokens_in=slice_ledger.tokens_in_total,
         tokens_out=slice_ledger.tokens_out_total,
-        cost_usd_cold=round(slice_ledger.cost_usd_cold, 6),
-        cost_usd_billed=round(slice_ledger.cost_usd_billed, 6),
         latency_s=round(slice_ledger.latency_s_total, 2),
         flagged_segments=flagged,
-        notes=notes,
+        comet=corpus.extra.get("comet") if corpus else None,
+        xcomet=corpus.extra.get("xcomet") if corpus else None,
+        evaluation_status=evaluation.statuses,
+        logical_requests=len(llm.ledger.request_purposes) - requests_before,
+        provider_calls=len(llm.ledger.provider_purposes) - providers_before,
+        calls_by_purpose=slice_ledger.by_purpose(),
+        notes=[],
     )
 
 
@@ -107,11 +113,13 @@ def render_comparison(
             r.name,
             r.chrf,
             r.bleu,
-            r.calls,
+            r.comet if r.comet is not None else "",
+            r.xcomet if r.xcomet is not None else "",
+            r.logical_requests,
             r.cache_hits,
+            r.provider_calls,
             r.tokens_in,
             r.tokens_out,
-            r.cost_usd_cold,
             r.latency_s,
             r.flagged_segments,
         ]
@@ -122,23 +130,41 @@ def render_comparison(
             "condition",
             "chrF++",
             "BLEU",
-            "calls",
+            "COMET",
+            "xCOMET",
+            "logical requests",
             "cached",
+            "provider calls",
             "tokens in",
             "tokens out",
-            "USD cold",
             "latency s",
             "flagged",
         ],
         rows,
     )
     lines = [
-        f"# Strategy comparison ({settings.langs.direction})\n",
+        f"# Condition results ({settings.langs.direction})\n",
         f"Model: {model or settings.llm.model}. "
         f"Prompt: {settings.translation.prompt_version}. "
         f"Documents: {results[0].n_docs if results else 0}.\n",
         body,
     ]
+    lines.append("Provider calls count adapter invocations; internal SDK/adapter retries "
+                 "are not counted separately.\n")
+    for result in results:
+        lines.append("\nEvaluation status:\n")
+        lines.append(_table(
+            ["metric", "status", "documents", "reason"],
+            [[name, status["status"], status["n_docs"], status.get("reason", "")]
+             for name, status in result.evaluation_status.items()],
+        ))
+        lines.append(f"\nCompleted calls by purpose: {result.name}\n")
+        lines.append(_table(
+            ["purpose", "calls", "cache hits", "tokens in", "tokens out"],
+            [[purpose, counts["calls"], counts["cached"],
+              counts["tokens_in"], counts["tokens_out"]]
+             for purpose, counts in sorted(result.calls_by_purpose.items())],
+        ))
     notes = [n for r in results for n in r.notes]
     if notes:
         lines.append("\n## Notes\n")
@@ -148,13 +174,12 @@ def render_comparison(
 
 
 def run_comparison(
-    strategies: list[str],
     pairs: list[DocPair],
     settings: Settings,
     llm: CachedLLM,
     run: RunDir,
 ) -> dict[str, Any]:
-    results = [run_condition(name, pairs, settings, llm, run) for name in strategies]
+    results = [run_condition(pairs, settings, llm, run)]
     # The model that was actually called, not the one named in config; with
     # `--provider fake` those differ and the table must not claim otherwise.
     model = models_used(llm.ledger)
