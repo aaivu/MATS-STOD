@@ -26,6 +26,12 @@ from .io.parallel import (
     load_parallel,
     load_text_dir,
 )
+from .io.pdf import (
+    PdfDiscovery,
+    discover_pdf_translation_inputs,
+    extract_pdf,
+    load_pdf_translation_inputs,
+)
 from .io.runs import RunDir
 from .io.split import create_split, select
 from .llm.factory import build_llm
@@ -183,6 +189,68 @@ def _translation_discovery(
     return discovery
 
 
+def _pdf_translation_discovery(
+    settings: Settings,
+    data_dir: str | None,
+    extracted_dir: str,
+    portion: str,
+    max_docs: int | None,
+    doc_id: str | None,
+) -> TranslationDiscovery:
+    if portion not in {"all", "dev", "test"}:
+        raise typer.BadParameter("portion must be all, dev or test", param_hint="--portion")
+    root = Path(data_dir or "data/pdfs")
+    if not root.exists():
+        raise typer.BadParameter(f"PDF input directory not found: {root}")
+    if not root.is_dir():
+        raise typer.BadParameter(f"PDF input path is not a directory: {root}")
+    discovery = discover_pdf_translation_inputs(
+        root,
+        settings.langs.source,
+        settings.langs.target,
+    )
+    candidates = discovery.pairs
+    if doc_id is not None and not any(pair.doc_id == doc_id for pair in candidates):
+        raise typer.BadParameter(
+            f"document {doc_id!r} has no complete parallel PDFs under {root}",
+            param_hint="--doc-id",
+        )
+    split_path = Path(settings.paths.split_file)
+    if portion != "all":
+        if not split_path.exists():
+            raise typer.BadParameter(
+                f"split file not found: {split_path}. Create it with `mats-stod make-split`."
+            )
+        selected_ids = select([pair.doc_id for pair in candidates], split_path, portion)
+        if doc_id is not None and doc_id not in selected_ids:
+            raise typer.BadParameter(
+                f"document {doc_id!r} is not in the {portion} split; use --portion all "
+                "to select it independently of the split",
+                param_hint="--doc-id",
+            )
+        candidates = [pair for pair in candidates if pair.doc_id in set(selected_ids)]
+    if doc_id is not None:
+        candidates = [pair for pair in candidates if pair.doc_id == doc_id]
+    if max_docs is not None:
+        candidates = candidates[:max_docs]
+    if not candidates:
+        raise typer.BadParameter(f"no parallel PDFs for {settings.langs.direction} under {root}")
+    discovery = PdfDiscovery(
+        root=discovery.root,
+        discovered_count=discovery.discovered_count,
+        pairs=candidates,
+        skipped=discovery.skipped,
+    )
+    return load_pdf_translation_inputs(
+        discovery,
+        settings.langs.source,
+        settings.langs.target,
+        extracted_dir,
+        settings.llm,
+        extractor=extract_pdf,
+    )
+
+
 def _print_translation_discovery(settings: Settings, discovery: TranslationDiscovery) -> None:
     """Print the exact workload before any model client or run is created."""
     typer.echo(
@@ -240,7 +308,15 @@ def eval(
 def translate(
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
-    data: str | None = typer.Option(None, "--data", help="Parallel data directory."),
+    data: str | None = typer.Option(
+        None, "--data", help="Input directory (TXT: data/parallel; PDF: data/pdfs)."
+    ),
+    input_format: str = typer.Option(
+        "txt", "--input-format", help="Input type: txt (default) or pdf."
+    ),
+    extracted_dir: str = typer.Option(
+        "data/extracted", "--extracted-dir", help="Where PDF extractions are saved as .txt."
+    ),
     doc_id: str | None = typer.Option(
         None, "--doc-id", help="Select one document folder by name within --data."
     ),
@@ -253,7 +329,7 @@ def translate(
     dry_run: bool = typer.Option(False, "--dry-run"),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Run the complete translation pipeline over folders in data/parallel."""
+    """Run the translation pipeline over TXT pairs or extracted parallel PDFs."""
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     from .pipelines.dag_translate import (
@@ -264,11 +340,39 @@ def translate(
 
     source, target = _resolve_translation_direction(source, target)
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
+    if input_format not in {"txt", "pdf"}:
+        raise typer.BadParameter("--input-format must be txt or pdf", param_hint="--input-format")
+    if input_format == "pdf":
+        if dry_run:
+            raise typer.BadParameter(
+                "--dry-run is not supported with PDF input because extraction requires live "
+                "Gemini calls."
+            )
+        discovery = _pdf_translation_discovery(
+            settings, data, extracted_dir, portion, max_docs, doc_id
+        )
+    else:
+        discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
     pairs = discovery.pairs
     _print_translation_discovery(settings, discovery)
+    pdf_extractions = (
+        [detail for pair in pairs for detail in pair.metadata["extractions"].values()]
+        if input_format == "pdf" else []
+    )
     llm = build_llm(settings, dry_run=dry_run)
     run = RunDir.create(settings, prefix="translate-dag", run_id=run_id, dry_run=dry_run)
+    if input_format == "pdf":
+        for pair in pairs:
+            for language, details in pair.metadata["extractions"].items():
+                run.log(
+                    "pdf_extracted",
+                    doc_id=pair.doc_id,
+                    language=language,
+                    **details,
+                )
+                typer.echo(
+                    f"Extracted {language} PDF: {details['pdf']} -> {details['text']}"
+                )
 
     hyps, refs, srcs, doc_scores = [], [], [], []
     terminology_scores = []
@@ -379,6 +483,19 @@ def translate(
                     {"doc_id": item.doc_id, "reason": item.reason}
                     for item in discovery.skipped
                 ],
+                **(
+                    {
+                        "input_format": "pdf",
+                        "extracted_directory": extracted_dir,
+                        "pdf_extraction": {
+                            "models": sorted({item["model"] for item in pdf_extractions}),
+                            "calls": len(pdf_extractions),
+                            "tokens_in": sum(item["tokens_in"] for item in pdf_extractions),
+                            "tokens_out": sum(item["tokens_out"] for item in pdf_extractions),
+                        },
+                    }
+                    if input_format == "pdf" else {}
+                ),
             },
         },
     )

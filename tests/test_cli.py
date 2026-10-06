@@ -36,6 +36,7 @@ def yaml_text(tmp_path: Path) -> str:
     s.llm.cache_path = str(tmp_path / "cache.sqlite")
     s.llm.provider = "fake"
     s.evaluation.comet_enabled = False
+    s.evaluation.xcomet_enabled = False
     return yaml.safe_dump(s.model_dump(mode="json"), sort_keys=True, allow_unicode=True)
 
 
@@ -54,6 +55,121 @@ def test_translate_selects_specific_document(workspace, tmp_path):
     )
     documents = tmp_path / "runs" / "specific" / "documents"
     assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
+
+
+def test_translate_defaults_to_the_existing_txt_loader(workspace, tmp_path):
+    import yaml
+
+    config = yaml.safe_load(workspace.read_text(encoding="utf-8"))
+    config["evaluation"]["xcomet_enabled"] = False
+    workspace.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    run(
+        "translate", "--config", str(workspace), "--provider", "fake",
+        "--data", "data/samples", "--portion", "all", "--doc-id", "notice_02",
+        "--source", "si", "--target", "ta", "--run-id", "txt-default",
+    )
+
+    assert (
+        tmp_path / "runs" / "txt-default" / "documents" / "notice_02" / "translation.txt"
+    ).exists()
+    result = json.loads(
+        (tmp_path / "runs" / "txt-default" / "results.json").read_text(encoding="utf-8")
+    )
+    assert "input_format" not in result["input_summary"]
+
+
+@pytest.mark.parametrize(
+    "source,target,source_text,reference_text",
+    [
+        ("si", "ta", "සිංහල නිල ලේඛනය.", "தமிழ் அதிகாரப்பூர்வ ஆவணம்."),
+        ("ta", "si", "தமிழ் அதிகாரப்பூர்வ ஆவணம்.", "සිංහල නිල ලේඛනය."),
+    ],
+)
+def test_translate_parallel_pdfs_extracts_both_sides_and_evaluates_reference(
+    workspace, tmp_path, monkeypatch, source, target, source_text, reference_text
+):
+    import yaml
+
+    from mats_stod.io.pdf import ExtractedPdf
+
+    config = yaml.safe_load(workspace.read_text(encoding="utf-8"))
+    config["evaluation"]["xcomet_enabled"] = True
+    workspace.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+
+    pdf_dir = tmp_path / "pdfs"
+    pdf_dir.mkdir()
+    (pdf_dir / "test_Annual_sinhala.pdf").write_bytes(b"source pdf")
+    (pdf_dir / "test_Annual_tamil.pdf").write_bytes(b"reference pdf")
+    extraction_calls = []
+    xcomet_inputs = {}
+
+    def fake_extract(path, settings):
+        extraction_calls.append(path.name)
+        text = (
+            "සිංහල නිල ලේඛනය."
+            if path.stem.endswith("sinhala")
+            else "தமிழ் அதிகாரப்பூர்வ ஆவணம்."
+        )
+        return ExtractedPdf(
+            text=text,
+            blocks=[{
+                "block_id": f"{path.stem}-p0001-b0000",
+                "type": "paragraph",
+                "level": 0,
+                "char_start": 0,
+                "char_end": len(text),
+                "metadata": {"page_number": 1},
+            }],
+            model="fake-extractor",
+            tokens_in=12,
+            tokens_out=8,
+            latency_s=0.1,
+        )
+
+    monkeypatch.setattr("mats_stod.cli.extract_pdf", fake_extract)
+
+    def fake_xcomet(evaluation, doc_scores, corpus, sources, hypotheses, references):
+        xcomet_inputs.update(
+            sources=sources, hypotheses=hypotheses, references=references
+        )
+        return None
+
+    monkeypatch.setattr("mats_stod.cli.add_xcomet_if_enabled", fake_xcomet)
+    run(
+        "translate", "--config", str(workspace), "--input-format", "pdf",
+        "--data", str(pdf_dir), "--extracted-dir", str(tmp_path / "extracted"),
+        "--provider", "fake", "--source", source, "--target", target,
+        "--run-id", f"pdf-{source}-{target}",
+    )
+
+    run_dir = tmp_path / "runs" / f"pdf-{source}-{target}"
+    documents = run_dir / "documents" / "test_Annual"
+    records = json.loads((documents / "records.json").read_text(encoding="utf-8"))
+    result = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    source_pdf_suffix = "sinhala" if source == "si" else "tamil"
+    reference_pdf_suffix = "tamil" if target == "ta" else "sinhala"
+    assert [record["source_text"] for record in records] == [source_text]
+    assert result["direction"] == f"{source}-{target}"
+    assert result["documents"][0]["n_chars_ref"] == len(reference_text)
+    assert result["input_summary"]["evaluated_documents"] == 1
+    assert result["input_summary"]["input_format"] == "pdf"
+    assert result["input_summary"]["pdf_extraction"] == {
+        "models": ["fake-extractor"],
+        "calls": 2,
+        "tokens_in": 24,
+        "tokens_out": 16,
+    }
+    assert xcomet_inputs["sources"] == [source_text]
+    assert xcomet_inputs["references"] == [reference_text]
+    assert "PDF extraction calls | 2" in (run_dir / "report.md").read_text(encoding="utf-8")
+    assert (tmp_path / "extracted" / f"test_Annual_{source_pdf_suffix}.txt").read_text(
+        encoding="utf-8"
+    ).strip() == source_text
+    assert (tmp_path / "extracted" / f"test_Annual_{reference_pdf_suffix}.txt").read_text(
+        encoding="utf-8"
+    ).strip() == reference_text
+    assert len(extraction_calls) == 2
 
 
 def test_specific_document_rejects_unknown_folder_and_wrong_split(workspace, tmp_path):

@@ -23,7 +23,7 @@ from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..llm.client import CachedLLM
 from ..parsing.plaintext import PlainTextParser
-from ..schemas import DiscourseGraph, Document, Segment
+from ..schemas import DiscourseGraph, Document, LayoutBlock, Segment
 from ..segmentation.graft_discourse import GraftDiscourseSegmenter
 
 
@@ -40,12 +40,32 @@ def segment_document(
     pair: DocPair, settings: Settings, llm: CachedLLM
 ) -> DocumentSegmentation:
     """Segment one document and check the invariants before returning it."""
-    document = PlainTextParser().parse(
-        pair.source_text,
-        doc_id=pair.doc_id,
-        source_lang=pair.source_lang,
-        direction=pair.direction,
-    )
+    source_layout = pair.metadata.get("source_layout")
+    if source_layout is None:
+        document = PlainTextParser().parse(
+            pair.source_text,
+            doc_id=pair.doc_id,
+            source_lang=pair.source_lang,
+            direction=pair.direction,
+        )
+    else:
+        blocks = [LayoutBlock.model_validate(block) for block in source_layout]
+        for block in blocks:
+            if not 0 <= block.char_start <= block.char_end <= len(pair.source_text):
+                raise ValueError(f"PDF layout block {block.block_id} has an invalid text span")
+            if not block.text_of(pair.source_text).strip():
+                raise ValueError(f"PDF layout block {block.block_id} has no text")
+        document = Document(
+            doc_id=pair.doc_id,
+            source_lang=pair.source_lang,
+            raw_text=pair.source_text,
+            blocks=blocks,
+            metadata={
+                "parser": "gemini_pdf",
+                "layout_detected": True,
+                "direction": pair.direction,
+            },
+        )
     segmenter = GraftDiscourseSegmenter(settings, llm)
     result = segmenter.segment(document)
 

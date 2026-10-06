@@ -12,6 +12,8 @@ data/raw/
 # so it is fixed for every later run. The sample-only split is throwaway.
 data/splits.json
 data/parallel/
+data/pdfs/
+data/extracted/
 data/gold/
 !data/gold/.gitkeep
 !data/gold/terminology/

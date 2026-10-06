@@ -294,6 +294,31 @@ optional: when present it is used to report chrF++ and BLEU; when absent the
 translation is still written and evaluation is marked unavailable. Output
 paths are printed after every document.
 
+### Translate parallel PDF documents
+
+Place both language PDFs in `data/pdfs` (or pass another directory with
+`--data`). The filenames must end in a language suffix, for example
+`test_Annual_sinhala.pdf` and `test_Annual_tamil.pdf`. Use
+`--input-format pdf` and an explicit direction:
+
+```text
+uv run mats-stod translate --input-format pdf --source si --target ta --max-docs 1
+uv run mats-stod translate --input-format pdf --source ta --target si --max-docs 1
+```
+
+PDF mode sends each original PDF separately to the configured Gemini model for
+text-only extraction; it does not translate the reference PDF. The source PDF
+provides the translation input and the target PDF provides the evaluation
+reference, according to `--source` and `--target`. Both extracted texts are
+saved as UTF-8 `.txt` files under `data/extracted` using the corresponding PDF
+basename; a `.json` sidecar records page-aware typed block spans. The source
+extraction retains page breaks and uses its typed blocks for segmentation.
+The run report records extraction models, calls and token usage separately
+from translation calls. PDF extraction makes live
+Gemini calls even when `--provider fake` is selected for the later translation
+stage; `--dry-run` is therefore rejected for PDF input. The PDF mode requires
+the Gemini optional dependency and the credentials configured above.
+
 Translation defaults to `--portion all`. To select `--portion dev` or
 `--portion test`, first create the configured split file with `mats-stod make-split`.
 A missing split file or unsupported portion is an error; translation does not
@@ -566,6 +591,8 @@ in Sinhala and dropping it from ශ්‍රී produces a different word.
 ```
 configs/            default.yaml plus one overlay per condition and direction
 data/samples/       four synthetic si/ta pairs, committed, used by tests
+data/pdfs/          parallel source/reference PDF inputs (not committed)
+data/extracted/     UTF-8 text extracted from PDFs (not committed)
 data/glossaries/    local bilingual glossary fixtures
 data/parallel/      default translation inputs; one folder per document
 data/gold/          hand-annotated segmentation and edges (not committed)

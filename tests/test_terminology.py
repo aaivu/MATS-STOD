@@ -129,7 +129,8 @@ def test_terminology_experiment_overlays(experiment, method):
 def test_default_terminology_method_and_comet():
     settings = load_settings()
     assert settings.terminology.method == "hybrid"
-    assert settings.evaluation.comet_enabled is True
+    assert settings.evaluation.comet_enabled is False
+    assert settings.evaluation.xcomet_enabled is True
 
 
 @pytest.mark.parametrize(

@@ -16,6 +16,40 @@ from typing import Any
 from ..config import LLMSettings
 from .base import LLMClient, LLMError, LLMResponse, Message
 
+PDF_EXTRACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pages": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "page_number": {"type": "integer"},
+                    "blocks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "heading", "paragraph", "list_item",
+                                        "table_cell", "caption", "other",
+                                    ],
+                                },
+                                "text": {"type": "string"},
+                            },
+                            "required": ["type", "text"],
+                        },
+                    },
+                },
+                "required": ["page_number", "blocks"],
+            },
+        }
+    },
+    "required": ["pages"],
+}
+
 
 def _import_genai():  # pragma: no cover - exercised only with the SDK installed
     try:
@@ -239,3 +273,58 @@ class GeminiClient(LLMClient):
             return int(getattr(result, "total_tokens", 0) or 0)
         except Exception as exc:  # noqa: BLE001
             raise LLMError(f"token counting failed: {exc}") from exc
+
+    def extract_pdf(self, data: bytes) -> LLMResponse:
+        """Extract structured text from one PDF without translating it."""
+        prompt = (
+            "Extract the original document text from this PDF. Do not translate, "
+            "summarize, correct, or omit content. Preserve page order and represent "
+            "each visual block in reading order. Classify each block as heading, "
+            "paragraph, list_item, table_cell, caption, or other. Preserve the "
+            "original wording, script, meaningful line breaks, list markers, table "
+            "content, addresses, signatures, dates, numbers, IDs, codes, and URLs. "
+            "For tables, return each row as one table_cell block, separating cells "
+            "with ' | ' and rows with line breaks. Include every page, even pages with "
+            "no readable text, as an item with an empty blocks array."
+        )
+        part = self._types.Part.from_bytes(data=data, mime_type="application/pdf")
+        params = {
+            "temperature": 0.0,
+            "max_output_tokens": 32768,
+            "thinking_budget": 0,
+        }
+        config = self._config(PDF_EXTRACTION_SCHEMA, params)
+        last_error: Exception | None = None
+        for attempt in range(self.settings.max_retries):
+            try:
+                started = time.perf_counter()
+                response = self._client.models.generate_content(
+                    model=self.model, contents=[prompt, part], config=config
+                )
+                if _hit_token_cap(response):
+                    raise LLMError(
+                        "PDF extraction reached max_output_tokens (32768); "
+                        "the PDF may be too long to extract in one request."
+                    )
+                usage = getattr(response, "usage_metadata", None)
+                return LLMResponse(
+                    text=(response.text or "").strip(),
+                    tokens_in=int(getattr(usage, "prompt_token_count", 0) or 0),
+                    tokens_out=int(getattr(usage, "candidates_token_count", 0) or 0),
+                    model=self.model,
+                    latency_s=time.perf_counter() - started,
+                    raw={"thoughts_tokens": int(
+                        getattr(usage, "thoughts_token_count", 0) or 0
+                    )},
+                )
+            except Exception as exc:  # noqa: BLE001 - provider errors vary
+                last_error = exc
+                if isinstance(exc, LLMError) or is_permanent_error(exc):
+                    raise LLMError(explain_error(exc)) from exc
+                if attempt == self.settings.max_retries - 1:
+                    break
+                time.sleep(2**attempt)
+        raise LLMError(
+            f"PDF extraction failed after {self.settings.max_retries} attempts. "
+            f"{explain_error(last_error)}"
+        )

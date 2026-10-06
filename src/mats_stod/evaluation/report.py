@@ -122,18 +122,31 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         if corpus is None:
             lines.append("\nCorpus evaluation: unavailable — no reference files\n")
         lines.append("\n## Translation inputs\n")
+        input_rows = [
+            ["input directory", input_summary["input_directory"]],
+            ["discovered folders", input_summary["discovered_folders"]],
+            ["valid folders", input_summary["valid_folders"]],
+            ["selected folders", input_summary["selected_folders"]],
+            ["translated documents", input_summary["translated_documents"]],
+            ["evaluated documents", input_summary["evaluated_documents"]],
+            ["source-only documents", input_summary["source_only_documents"]],
+        ]
+        if input_summary.get("input_format") == "pdf":
+            input_rows.extend([
+                ["input format", "PDF"],
+                ["extracted text directory", input_summary["extracted_directory"]],
+            ])
+            extraction = input_summary["pdf_extraction"]
+            input_rows.extend([
+                ["PDF extraction model(s)", ", ".join(extraction["models"])],
+                ["PDF extraction calls", extraction["calls"]],
+                ["PDF extraction tokens in", extraction["tokens_in"]],
+                ["PDF extraction tokens out", extraction["tokens_out"]],
+            ])
         lines.append(
             _table(
                 ["measure", "value"],
-                [
-                    ["input directory", input_summary["input_directory"]],
-                    ["discovered folders", input_summary["discovered_folders"]],
-                    ["valid folders", input_summary["valid_folders"]],
-                    ["selected folders", input_summary["selected_folders"]],
-                    ["translated documents", input_summary["translated_documents"]],
-                    ["evaluated documents", input_summary["evaluated_documents"]],
-                    ["source-only documents", input_summary["source_only_documents"]],
-                ],
+                input_rows,
             )
         )
         skipped = input_summary.get("skipped_folders") or []

@@ -1,2 +1,3 @@
 evaluation:
   xcomet_enabled: true
+  comet_enabled: false

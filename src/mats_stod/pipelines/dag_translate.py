@@ -254,8 +254,9 @@ def translate_document(
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
     fingerprint = _fingerprint({
-        "execution_version": 5,
+        "execution_version": 6,
         "source": pair.source_text,
+        "source_layout": pair.metadata.get("source_layout"),
         "settings": settings.model_dump(mode="json"),
         "prompts": {v: prompt_text(v) for v in prompt_versions},
         "glossary_hash": glossary.content_hash if glossary is not None else None,
