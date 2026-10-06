@@ -350,7 +350,7 @@ to verify access to the configured model and region.
 
 | Command | Purpose |
 |---|---|
-| `translate` | Translate with GRAFT memory (default) or the configured raw-context condition |
+| `translate` | Translate with GRAFT memory (default), raw context, or a single-LLM document baseline |
 | `compare` | Run the DAG-context condition, write a results table |
 | `compare-terminology RUN...` | Validate and compare completed terminology experiment runs |
 | `segment` | Segment with GRAFT and score against gold |
@@ -432,6 +432,85 @@ and graph gold evaluation retain their existing pipeline workflows. Learned
 metrics retain the existing mean-over-paragraphs scoring when paragraph counts
 match, otherwise whole-document scoring; long inputs may exceed model limits.
 
+## Single-LLM translation baseline
+
+To measure translation quality using only the LLM, send each complete source
+document in one translation request:
+
+```bash
+uv run mats-stod translate --experiment configs/experiments/single_llm_document.yaml --source si --target ta --portion test
+```
+
+For Tamil to Sinhala, use `--source ta --target si`. Add `--max-docs 1` for a
+one-document check, or `--portion all` to translate every input document.
+
+This condition bypasses segmentation, graph construction, terminology and
+memory extraction. It reuses the formal translation prompt, newline masking,
+number checks, model cache and enabled quality metrics. Each nonempty document
+has one translation record and normally one request; JSON validation failures
+may trigger the configured retry. References are used only for evaluation.
+
+Scores are printed and saved in `report.md` and `results.json` in the run
+directory. Translations remain in `documents/<doc_id>/translation.txt`.
+`--skip-evaluation` disables scoring; omit it to see translation quality.
+
+The overlay reserves 8,192 output tokens. Estimated requests exceeding
+`translation.request_token_limit`, token-limited outputs and invalid JSON fail
+explicitly; the baseline never splits a long document into chunks. No graph,
+memory, terminology or LangGraph checkpoint artifacts are produced.
+
+## Importing paired glossary files
+
+Use `scripts/build_glossary.py` to import subject files such as `Agriculture.si`
+and `Agriculture.ta`. Each line must already contain one terminology entry, with
+corresponding lines in the same order in both languages. Matching filenames and
+equal line counts do not prove semantic alignment. Numbered rows, extra columns
+and paragraphs need preprocessing before this importer can be used.
+
+Run from the project root, replacing `/path/to/glossary-files` with the directory
+containing all the `.si` and `.ta` files. The script uses only Python's standard
+library and makes no LLM or network calls:
+
+```bash
+python3 scripts/build_glossary.py /path/to/glossary-files data/glossaries/imported.si-ta.json --domain multidisciplinary --version imported-si-ta-v1
+```
+
+On Windows, use `uv run --no-sync python` instead of `python3` if needed.
+
+The importer writes `data/glossaries/imported.si-ta.json` in the existing
+glossary schema, `data/glossaries/imported.si-ta.conflicts.csv` for ambiguous
+mappings, and `data/glossaries/imported.si-ta.skipped.csv` for skipped rows.
+It merges identical normalized pairs and preserves Sinhala zero-width joiners.
+If either term is blank or its counterpart line/file is missing, that row is
+skipped and the import continues. Both-blank rows are logged too. Pairing always
+uses the original line number: skipping line 2525 excludes that position on
+both sides, so line 2526 still matches line 2526. With unequal file lengths,
+matched positions are processed and unmatched trailing lines are logged.
+
+The skipped CSV records subject, original line number, both filenames, original
+row contents and reason. A missing counterpart for an empty file is recorded
+with no line number. The final console summary prints counts and report paths.
+Mappings ambiguous in either direction are excluded from the JSON and recorded
+in the conflicts CSV because the current loader requires unique terms in both
+languages. Required definition fields hold file/line provenance; semantic
+definitions and aliases are not invented. Existing output files are never
+overwritten; choose a fresh output filename for another import. If no
+unambiguous entries remain, both review CSVs are written and the command exits
+with an error without writing an empty glossary.
+
+After checking the imported pairs and conflict report, select the new glossary
+with the supplied experiment overlay:
+
+```bash
+uv run --no-sync mats-stod translate --experiment configs/experiments/imported_glossary.yaml --source si --target ta --portion test
+```
+
+Use `--source ta --target si` for the reverse direction, or add `--max-docs 1`
+for a one-document check. This overlay selects GRAFT with terminology enabled.
+The `single_llm_document.yaml` control disables terminology. Whole-document
+translation can also use optional glossary lookup, as described below. If you choose a different output filename, update
+`terminology.glossary_path` in `configs/experiments/imported_glossary.yaml`.
+
 ## GRAFT memory baseline
 
 `translate` and `compare` default to `graft_baseline`. After segmentation and
@@ -445,7 +524,7 @@ The terminology prepass is enabled by default for `graft_baseline`. Its configur
 methods are `llm_exact` (E0), `python_scan` (E1), `llm_lookup_form` (E2), and
 `hybrid` (E3, the default). LLM methods copy a source surface and propose a
 source-language lookup form; Python remains authoritative by accepting only forms in
-`data/glossaries/dummy_government.si-ta.json`. E0 ignores the proposed lookup form,
+`data/glossaries/imported.si-ta.json`. E0 ignores the proposed lookup form,
 E1 makes no terminology LLM call, E2 verifies it only after surface lookup fails, and
 E3 combines E2 with the literal glossary scan. Only approved matches enter the
 translation prompt. No stemming, lemmatization or morphology generation is performed.
@@ -651,3 +730,33 @@ src/mats_stod/
   pipelines/        DAG translation (LangGraph), graph building, segmentation, comparison
 runs/               run outputs (not committed)
 ```
+
+
+## Whole-document LLM control versus E1 terminology
+
+Set `terminology.glossary_path` in `configs/default.yaml` to your validated glossary.
+Run the same test documents with the same model, prompt, and evaluation settings:
+
+```bash
+uv run --no-sync mats-stod translate --experiment configs/experiments/single_llm_document.yaml --source si --target ta --portion test --run-id llm-only-si-ta
+uv run --no-sync mats-stod translate --experiment configs/experiments/single_llm_document_e1.yaml --source si --target ta --portion test --run-id llm-e1-si-ta
+```
+
+Both experiments use whole-document translation, a 32,000-token request estimate
+limit, and 8,192 reserved output tokens. Neither builds a graph, splits the source,
+or extracts memory. E1 scans the full source using Python and adds only matched
+glossary entries to the shared translation prompt; it makes no terminology LLM
+call. No matches means the translation prompt is identical to the control and
+may reuse its cached response. References are used only for evaluation.
+
+Compare corpus and per-document quality scores in each run's `results.json`.
+Compute E1 minus control for each metric; positive differences indicate improvement
+for chrF++, BLEU, COMET, and xCOMET. Check evaluation status and document coverage
+before comparing. The E1 run additionally saves `terminology.json` per document,
+`glossary_snapshot.json`, and terminology counts in its report. When independent
+terminology gold annotations exist, it also produces terminology scores.
+Use a glossary independent of the test references for an unbiased evaluation;
+the bundled dummy glossary includes pairs curated from some test documents.
+
+The GRAFT E1 experiment (`terminology_e1_python_scan.yaml`) remains separate and
+is not the appropriate treatment for isolating terminology in the LLM-only control.

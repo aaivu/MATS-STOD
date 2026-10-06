@@ -1,4 +1,4 @@
-"""Terminology-aware GRAFT memory baseline and raw-context comparison.
+"""Translation dispatch, GRAFT memory, and raw-context comparison.
 
 A document is segmented and connected through graph_pipeline. The default first
 resolves terminology for every segment, then executes alternating translation
@@ -35,7 +35,7 @@ from ..llm.client import CachedLLM
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
-from ..translation.context import build_dag_context
+from ..translation.context import ContextBlock, build_dag_context
 from ..translation.memory import MemoryAgent, MemoryRecord, merge_memories
 from ..translation.translator import Translator
 from .graph_pipeline import build_document_graph
@@ -44,7 +44,7 @@ STRATEGY_NAME = "dag_raw_context"
 
 
 def strategy_name(settings: Settings) -> str:
-    return "graft_baseline" if settings.translation.condition == "graft_baseline" else STRATEGY_NAME
+    return settings.translation.condition
 
 
 class _TranslationState(TypedDict):
@@ -74,7 +74,7 @@ class DocumentTranslation:
     source_text: str
     #: The discourse graph translation order and context were drawn from,
     #: kept so it can be exported alongside the translation that used it.
-    graph: DiscourseGraph
+    graph: DiscourseGraph | None
     graph_stats: dict[str, Any] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
     memories: list[MemoryRecord] = field(default_factory=list)
@@ -82,6 +82,89 @@ class DocumentTranslation:
     terminology: list[TerminologyRecord] = field(default_factory=list)
     glossary_snapshot: dict[str, Any] | None = None
     terminology_evaluation: dict[str, Any] | None = None
+
+
+def _translation_stats(
+    records: list[TranslationRecord], terminology_records: list[TerminologyRecord],
+    settings: Settings,
+) -> dict[str, Any]:
+    n_candidates = sum(len(record.candidates) for record in terminology_records)
+    n_matches = sum(len(record.matches) for record in terminology_records)
+    n_unmatched = sum(len(record.unmatched_candidates) for record in terminology_records)
+    lookup_total = n_matches + n_unmatched
+    method_counts: dict[str, int] = {}
+    source_kind_counts: dict[str, int] = {}
+    for record in terminology_records:
+        for match in record.matches:
+            key = "+".join(match.resolution_methods)
+            method_counts[key] = method_counts.get(key, 0) + 1
+            source_kind_counts[match.source_term_kind] = (
+                source_kind_counts.get(match.source_term_kind, 0) + 1
+            )
+    return {
+        "n_flagged_segments": sum(1 for r in records if r.flags),
+        "n_terminology_candidates": n_candidates,
+        "n_terminology_matches": n_matches,
+        "n_unmatched_terminology_candidates": n_unmatched,
+        "glossary_hit_rate": round(n_matches / lookup_total, 4) if lookup_total else 0.0,
+        "terminology_method": settings.terminology.method,
+        "terminology_resolution_methods": dict(sorted(method_counts.items())),
+        "terminology_source_term_kinds": dict(sorted(source_kind_counts.items())),
+        "terminology_latency_s": round(sum(r.latency_s for r in terminology_records), 6),
+    }
+
+
+
+def translate_whole_document(
+    pair: DocPair, settings: Settings, llm: CachedLLM, *, evaluate: bool = True
+) -> DocumentTranslation:
+    """One whole-document translation request, with optional terminology lookup.
+
+    A single Segment is an output record, not a segmentation operation. The
+    complete source is sent unchanged apart from the shared newline masking.
+    References are retained only for the later evaluation stage.
+    """
+    segments: list[Segment] = []
+    records: list[TranslationRecord] = []
+    terminology_records: list[TerminologyRecord] = []
+    glossary = GlossaryStore.from_settings(settings) if settings.terminology.enabled else None
+    if glossary is not None:
+        glossary.validate_direction(settings.langs.source, settings.langs.target)
+    if pair.source_text.strip():
+        segment = Segment(
+            seg_id=f"{pair.doc_id}:document", doc_id=pair.doc_id, order=0,
+            text=pair.source_text, char_start=0, char_end=len(pair.source_text),
+        )
+        segments.append(segment)
+        terminology = None
+        if glossary is not None:
+            terminology = TerminologyAgent(settings, llm, glossary).extract(segment)
+            terminology_records.append(terminology)
+        records.append(Translator(settings, llm).translate_segment(
+            segment, ContextBlock(text="", empty_reason="single_llm_document"),
+            "single_llm_document", terminology=terminology,
+        ))
+    terminology_evaluation = None
+    if glossary is not None and evaluate and segments:
+        gold = load_terminology_gold(
+            settings.paths.gold_terminology, pair.doc_id,
+            settings.langs.source, pair.source_text,
+        )
+        if gold is not None:
+            terminology_evaluation = score_terminology(
+                gold, pair.source_text, segments, terminology_records, records,
+                glossary, settings.langs.source, settings.langs.target,
+            )
+    return DocumentTranslation(
+        doc_id=pair.doc_id, direction=pair.direction, strategy="single_llm_document",
+        segments=segments, records=records,
+        output_text=records[0].target_text if records else "",
+        source_text=pair.source_text, reference_text=pair.reference_text, graph=None,
+        stats=_translation_stats(records, terminology_records, settings),
+        terminology=terminology_records,
+        glossary_snapshot=glossary.snapshot() if glossary is not None else None,
+        terminology_evaluation=terminology_evaluation,
+    )
 
 
 def _make_node(
@@ -235,11 +318,15 @@ def translate_document(
     pair: DocPair,
     settings: Settings,
     llm: CachedLLM,
-    checkpointer: BaseCheckpointSaver,
+    checkpointer: BaseCheckpointSaver | None,
     *,
     evaluate: bool = True,
 ) -> DocumentTranslation:
-    """Build the graph and execute the selected translation condition."""
+    """Translate directly or build and execute the selected graph condition."""
+    if settings.translation.condition == "single_llm_document":
+        return translate_whole_document(pair, settings, llm, evaluate=evaluate)
+    if checkpointer is None:
+        raise ValueError("Graph translation requires a checkpointer")
     terminology_active = (
         settings.translation.condition == "graft_baseline" and settings.terminology.enabled
     )
@@ -343,30 +430,7 @@ def translate_document(
         for s in ordered
         if s.seg_id in final_state.get("terminology", {})
     ]
-    n_candidates = sum(len(record.candidates) for record in terminology_records)
-    n_matches = sum(len(record.matches) for record in terminology_records)
-    n_unmatched = sum(len(record.unmatched_candidates) for record in terminology_records)
-    lookup_total = n_matches + n_unmatched
-    method_counts: dict[str, int] = {}
-    source_kind_counts: dict[str, int] = {}
-    for record in terminology_records:
-        for match in record.matches:
-            key = "+".join(match.resolution_methods)
-            method_counts[key] = method_counts.get(key, 0) + 1
-            source_kind_counts[match.source_term_kind] = (
-                source_kind_counts.get(match.source_term_kind, 0) + 1
-            )
-    stats = {
-        "n_flagged_segments": sum(1 for r in records if r.flags),
-        "n_terminology_candidates": n_candidates,
-        "n_terminology_matches": n_matches,
-        "n_unmatched_terminology_candidates": n_unmatched,
-        "glossary_hit_rate": round(n_matches / lookup_total, 4) if lookup_total else 0.0,
-        "terminology_method": settings.terminology.method,
-        "terminology_resolution_methods": dict(sorted(method_counts.items())),
-        "terminology_source_term_kinds": dict(sorted(source_kind_counts.items())),
-        "terminology_latency_s": round(sum(r.latency_s for r in terminology_records), 6),
-    }
+    stats = _translation_stats(records, terminology_records, settings)
 
     terminology_evaluation = None
     if glossary is not None and evaluate:
@@ -440,7 +504,7 @@ def write_document_artifacts(run: RunDir, result: DocumentTranslation) -> None:
         f"documents/{result.doc_id}/stats.json",
         {"stats": result.stats, "graph_stats": result.graph_stats, "direction": result.direction},
     )
-    if result.segments:
+    if result.segments and result.graph is not None:
         write_json(result.graph, base / "graph.json")
         write_mermaid(result.graph, base / "graph.mmd")
         write_graphml(result.graph, base / "graph.graphml")

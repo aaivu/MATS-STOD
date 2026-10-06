@@ -1,0 +1,11 @@
+# Whole-document translation with E1 glossary matching; no graph or memory.
+# Matches the LLM-only control's token limits and inherits the default glossary.
+run_name: single_llm_document_e1
+translation:
+  condition: single_llm_document
+  request_token_limit: 32000
+terminology:
+  enabled: true
+  method: python_scan
+llm:
+  max_output_tokens: 8192
