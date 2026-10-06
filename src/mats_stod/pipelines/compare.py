@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,7 +64,11 @@ def run_condition(
     documents = []
     flagged = 0
 
-    with SqliteSaver.from_conn_string(str(checkpoint_path(cond_run))) as checkpointer:
+    checkpoint_context = (
+        nullcontext(None) if condition == "single_llm_document" else
+        SqliteSaver.from_conn_string(str(checkpoint_path(cond_run)))
+    )
+    with checkpoint_context as checkpointer:
         for pair in pairs:
             try:
                 result = translate_document(pair, settings, llm, checkpointer,

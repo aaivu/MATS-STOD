@@ -1,4 +1,4 @@
-"""Terminology-aware GRAFT memory baseline and raw-context comparison.
+"""Translation dispatch, GRAFT memory, and raw-context comparison.
 
 A document is segmented and connected through graph_pipeline. The default first
 resolves terminology for every segment, then executes alternating translation
@@ -35,7 +35,7 @@ from ..llm.client import CachedLLM
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
-from ..translation.context import build_dag_context
+from ..translation.context import ContextBlock, build_dag_context
 from ..translation.memory import MemoryAgent, MemoryRecord, merge_memories
 from ..translation.translator import Translator
 from .graph_pipeline import build_document_graph
@@ -44,7 +44,7 @@ STRATEGY_NAME = "dag_raw_context"
 
 
 def strategy_name(settings: Settings) -> str:
-    return "graft_baseline" if settings.translation.condition == "graft_baseline" else STRATEGY_NAME
+    return settings.translation.condition
 
 
 class _TranslationState(TypedDict):
@@ -74,7 +74,7 @@ class DocumentTranslation:
     source_text: str
     #: The discourse graph translation order and context were drawn from,
     #: kept so it can be exported alongside the translation that used it.
-    graph: DiscourseGraph
+    graph: DiscourseGraph | None
     graph_stats: dict[str, Any] = field(default_factory=dict)
     stats: dict[str, Any] = field(default_factory=dict)
     memories: list[MemoryRecord] = field(default_factory=list)
@@ -82,6 +82,36 @@ class DocumentTranslation:
     terminology: list[TerminologyRecord] = field(default_factory=list)
     glossary_snapshot: dict[str, Any] | None = None
     terminology_evaluation: dict[str, Any] | None = None
+
+
+def translate_whole_document(
+    pair: DocPair, settings: Settings, llm: CachedLLM
+) -> DocumentTranslation:
+    """One source-only translation request, without any agent preprocessing.
+
+    A single Segment is an output record, not a segmentation operation. The
+    complete source is sent unchanged apart from the shared newline masking.
+    References are retained only for the later evaluation stage.
+    """
+    segments: list[Segment] = []
+    records: list[TranslationRecord] = []
+    if pair.source_text.strip():
+        segment = Segment(
+            seg_id=f"{pair.doc_id}:document", doc_id=pair.doc_id, order=0,
+            text=pair.source_text, char_start=0, char_end=len(pair.source_text),
+        )
+        segments.append(segment)
+        records.append(Translator(settings, llm).translate_segment(
+            segment, ContextBlock(text="", empty_reason="single_llm_document"),
+            "single_llm_document",
+        ))
+    return DocumentTranslation(
+        doc_id=pair.doc_id, direction=pair.direction, strategy="single_llm_document",
+        segments=segments, records=records,
+        output_text=records[0].target_text if records else "",
+        source_text=pair.source_text, reference_text=pair.reference_text, graph=None,
+        stats={"n_flagged_segments": sum(bool(record.flags) for record in records)},
+    )
 
 
 def _make_node(
@@ -235,11 +265,15 @@ def translate_document(
     pair: DocPair,
     settings: Settings,
     llm: CachedLLM,
-    checkpointer: BaseCheckpointSaver,
+    checkpointer: BaseCheckpointSaver | None,
     *,
     evaluate: bool = True,
 ) -> DocumentTranslation:
-    """Build the graph and execute the selected translation condition."""
+    """Translate directly or build and execute the selected graph condition."""
+    if settings.translation.condition == "single_llm_document":
+        return translate_whole_document(pair, settings, llm)
+    if checkpointer is None:
+        raise ValueError("Graph translation requires a checkpointer")
     terminology_active = (
         settings.translation.condition == "graft_baseline" and settings.terminology.enabled
     )
@@ -440,7 +474,7 @@ def write_document_artifacts(run: RunDir, result: DocumentTranslation) -> None:
         f"documents/{result.doc_id}/stats.json",
         {"stats": result.stats, "graph_stats": result.graph_stats, "direction": result.direction},
     )
-    if result.segments:
+    if result.segments and result.graph is not None:
         write_json(result.graph, base / "graph.json")
         write_mermaid(result.graph, base / "graph.mmd")
         write_graphml(result.graph, base / "graph.graphml")

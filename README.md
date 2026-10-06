@@ -350,7 +350,7 @@ to verify access to the configured model and region.
 
 | Command | Purpose |
 |---|---|
-| `translate` | Translate with GRAFT memory (default) or the configured raw-context condition |
+| `translate` | Translate with GRAFT memory (default), raw context, or a single-LLM document baseline |
 | `compare` | Run the DAG-context condition, write a results table |
 | `compare-terminology RUN...` | Validate and compare completed terminology experiment runs |
 | `segment` | Segment with GRAFT and score against gold |
@@ -431,6 +431,33 @@ Standalone `eval` covers translation quality only. Terminology, segmentation
 and graph gold evaluation retain their existing pipeline workflows. Learned
 metrics retain the existing mean-over-paragraphs scoring when paragraph counts
 match, otherwise whole-document scoring; long inputs may exceed model limits.
+
+## Single-LLM translation baseline
+
+To measure translation quality using only the LLM, send each complete source
+document in one translation request:
+
+```bash
+uv run mats-stod translate --experiment configs/experiments/single_llm_document.yaml --source si --target ta --portion test
+```
+
+For Tamil to Sinhala, use `--source ta --target si`. Add `--max-docs 1` for a
+one-document check, or `--portion all` to translate every input document.
+
+This condition bypasses segmentation, graph construction, terminology and
+memory extraction. It reuses the formal translation prompt, newline masking,
+number checks, model cache and enabled quality metrics. Each nonempty document
+has one translation record and normally one request; JSON validation failures
+may trigger the configured retry. References are used only for evaluation.
+
+Scores are printed and saved in `report.md` and `results.json` in the run
+directory. Translations remain in `documents/<doc_id>/translation.txt`.
+`--skip-evaluation` disables scoring; omit it to see translation quality.
+
+The overlay reserves 8,192 output tokens. Estimated requests exceeding
+`translation.request_token_limit`, token-limited outputs and invalid JSON fail
+explicitly; the baseline never splits a long document into chunks. No graph,
+memory, terminology or LangGraph checkpoint artifacts are produced.
 
 ## GRAFT memory baseline
 

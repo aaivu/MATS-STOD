@@ -8,6 +8,7 @@ before it runs is a command that will eventually spend the budget by accident.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -313,7 +314,7 @@ def translate(
                                        help="Write translations without running evaluation."),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Run the complete translation pipeline over folders in data/parallel."""
+    """Run the configured translation condition over folders in data/parallel."""
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     from .pipelines.dag_translate import (
@@ -328,7 +329,12 @@ def translate(
     pairs = discovery.pairs
     _print_translation_discovery(settings, discovery)
     llm = build_llm(settings, dry_run=dry_run)
-    run = RunDir.create(settings, prefix="translate-dag", run_id=run_id, dry_run=dry_run)
+    direct = settings.translation.condition == "single_llm_document"
+    run = RunDir.create(
+        settings, prefix="translate-single-llm" if direct else "translate-dag",
+        run_id=run_id, dry_run=dry_run,
+    )
+    typer.echo(f"Translation condition: {settings.translation.condition}")
 
     evaluation_documents = []
     terminology_scores = []
@@ -337,7 +343,9 @@ def translate(
         "resolution_methods": {},
         "source_term_kinds": {},
     }
-    with SqliteSaver.from_conn_string(str(checkpoint_path(run))) as checkpointer:
+    checkpoint_context = (nullcontext(None) if direct else
+                          SqliteSaver.from_conn_string(str(checkpoint_path(run))))
+    with checkpoint_context as checkpointer:
         for pair in pairs:
             try:
                 result = translate_document(pair, settings, llm, checkpointer,

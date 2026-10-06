@@ -12,6 +12,7 @@ import json
 import time
 
 from ..config import Settings
+from ..io.text import estimate_tokens
 from ..llm.base import LLMError, Message, ParseError, parse_json_response
 from ..llm.client import CachedLLM
 from ..prompts.registry import render
@@ -20,7 +21,7 @@ from ..terminology.models import TerminologyRecord
 from . import protect
 from .context import ContextBlock
 from .linebreaks import LINEBREAK_TOKEN, mask_linebreaks, unmask_linebreaks
-from .memory import check_request_capacity
+from .memory import RequestCapacityError, check_request_capacity
 
 #: Structured-output schema. Providers that support it are constrained; the
 #: others still see the instruction in the prompt.
@@ -127,6 +128,7 @@ class Translator:
         last_text = ""
         tokens_in = tokens_out = 0
         cached = False
+        strict = self.settings.translation.condition in {"graft_baseline", "single_llm_document"}
 
         for attempt in range(attempts):
             body = prompt
@@ -138,6 +140,17 @@ class Translator:
                 )
             if self.settings.translation.condition == "graft_baseline":
                 check_request_capacity(body, self.settings.llm.max_output_tokens, self.settings)
+            elif self.settings.translation.condition == "single_llm_document":
+                estimated = estimate_tokens(
+                    body, self.settings.translation.chars_per_token_estimate
+                ) + self.settings.llm.max_output_tokens
+                if estimated > self.settings.translation.request_token_limit:
+                    raise RequestCapacityError(
+                        f"Whole-document request estimate {estimated} exceeds "
+                        "translation.request_token_limit="
+                        f"{self.settings.translation.request_token_limit}. "
+                        "No source text was truncated or split."
+                    )
             response = self.llm.complete(
                 [Message("user", body)],
                 schema=TRANSLATION_SCHEMA,
@@ -149,6 +162,19 @@ class Translator:
             tokens_out += response.tokens_out
             cached = response.cached if attempt == 0 else cached and response.cached
             last_text = response.text
+            if self.settings.translation.condition == "single_llm_document" and any(
+                marker in str(response.raw.get("finish_reason", "")).upper()
+                for marker in ("MAX_TOKENS", "LENGTH")
+            ):
+                self.llm.discard_invalid(
+                    [Message("user", body)], schema=TRANSLATION_SCHEMA,
+                    max_output_tokens=self.settings.llm.max_output_tokens,
+                    temperature=self.settings.llm.temperature,
+                )
+                raise LLMError(
+                    "Whole-document translation reached the output token limit. "
+                    "Increase llm.max_output_tokens and use a fresh --run-id."
+                )
             try:
                 value = parse_json_response(response.text, key="translation")
                 if isinstance(value, str) and value.strip():
@@ -156,7 +182,7 @@ class Translator:
                 raise ParseError("translation value is empty")
             except ParseError as exc:
                 flags.append(f"parse_failure_attempt_{attempt + 1}: {exc}")
-                if self.settings.translation.condition == "graft_baseline":
+                if strict:
                     self.llm.discard_invalid(
                         [Message("user", body)],
                         schema=TRANSLATION_SCHEMA,
@@ -168,6 +194,6 @@ class Translator:
         # the pipeline continues and the failure is visible in the record,
         # rather than losing the document to an exception.
         flags.append("fell_back_to_raw_text")
-        if self.settings.translation.condition == "graft_baseline":
+        if strict:
             raise LLMError("Baseline translation failed JSON validation; refusing raw fallback.")
         return last_text.strip(), tokens_in, tokens_out, cached, flags

@@ -165,7 +165,9 @@ class ProtectSettings(BaseModel):
 
 
 class TranslationSettings(BaseModel):
-    condition: Literal["graft_baseline", "dag_raw_context"] = "graft_baseline"
+    condition: Literal[
+        "graft_baseline", "dag_raw_context", "single_llm_document"
+    ] = "graft_baseline"
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
     #: Rough characters-per-token for Sinhala/Tamil used only for budgeting
@@ -179,6 +181,8 @@ class TranslationSettings(BaseModel):
     #: context reaches (DiscourseGraph.ancestors' max_depth).
     dag_context_depth: int = Field(default=2, ge=0)
     retry_on_parse_failure: int = 1
+    #: Whole-document requests fail above this estimated input + output budget.
+    request_token_limit: int = Field(default=32000, gt=0)
     protect: ProtectSettings = Field(default_factory=ProtectSettings)
 
 
