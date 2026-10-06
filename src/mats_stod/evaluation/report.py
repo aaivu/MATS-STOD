@@ -23,7 +23,7 @@ def _table(headers: list[str], rows: list[list[Any]]) -> str:
     out = ["| " + " | ".join(headers) + " |"]
     out.append("|" + "|".join("---" for _ in headers) + "|")
     for row in rows:
-        out.append("| " + " | ".join(str(c) for c in row) + " |")
+        out.append("| " + " | ".join("" if c is None else str(c) for c in row) + " |")
     return "\n".join(out) + "\n"
 
 
@@ -81,10 +81,9 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
     corpus = results.get("corpus")
     if corpus:
         lines.append("\n## Corpus scores\n")
-        rows = [
-            ["chrF++", corpus["chrf"], corpus["n_docs"]],
-            ["BLEU", corpus["bleu"], corpus["n_docs"]],
-        ]
+        rows = [[label, corpus[key], corpus["n_docs"]]
+                for key, label in (("chrf", "chrF++"), ("bleu", "BLEU"))
+                if corpus.get(key) is not None]
         if "comet" in (corpus.get("extra") or {}):
             rows.append(["COMET", corpus["extra"]["comet"], corpus["n_docs"]])
         if "xcomet" in (corpus.get("extra") or {}):
@@ -96,7 +95,9 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         lines.append("\n## Per-document scores\n")
         has_comet = any("comet" in (d.get("extra") or {}) for d in docs)
         has_xcomet = any("xcomet" in (d.get("extra") or {}) for d in docs)
-        headers = ["doc_id", "chrF++", "BLEU", "hyp chars", "ref chars"]
+        basic = [(key, label) for key, label in (("chrf", "chrF++"), ("bleu", "BLEU"))
+                 if any(d.get(key) is not None for d in docs)]
+        headers = ["doc_id", *[label for _, label in basic], "hyp chars", "ref chars"]
         if has_comet:
             headers.append("COMET")
         if has_xcomet:
@@ -104,7 +105,8 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         rows = []
         for d in docs:
             extra = d.get("extra") or {}
-            row = [d["doc_id"], d["chrf"], d["bleu"], d["n_chars_hyp"], d["n_chars_ref"]]
+            row = [d["doc_id"], *[d.get(key) for key, _ in basic],
+                   d["n_chars_hyp"], d["n_chars_ref"]]
             if has_comet:
                 row.append(extra.get("comet", ""))
             if has_xcomet:
@@ -117,9 +119,23 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             rows.append(row)
         lines.append(_table(headers, rows))
 
+    statuses = results.get("evaluation_status")
+    if statuses:
+        lines.append("\n## Evaluation status\n")
+        lines.append(_table(
+            ["metric", "status", "documents", "model", "reason"],
+            [[name, s["status"], s["n_docs"], s.get("model", ""), s.get("reason", "")]
+             for name, s in statuses.items()],
+        ))
+        missing = sorted({doc for s in statuses.values() for doc in s["skipped_documents"]})
+        if missing:
+            lines.append(f"\nDocuments without references: {', '.join(missing)}\n")
+
     input_summary = results.get("input_summary")
     if input_summary:
-        if corpus is None:
+        if corpus is None and input_summary["source_only_documents"] == input_summary[
+            "translated_documents"
+        ]:
             lines.append("\nCorpus evaluation: unavailable — no reference files\n")
         lines.append("\n## Translation inputs\n")
         lines.append(

@@ -36,6 +36,7 @@ def yaml_text(tmp_path: Path) -> str:
     s.llm.cache_path = str(tmp_path / "cache.sqlite")
     s.llm.provider = "fake"
     s.evaluation.comet_enabled = False
+    s.evaluation.xcomet_enabled = False
     return yaml.safe_dump(s.model_dump(mode="json"), sort_keys=True, allow_unicode=True)
 
 
@@ -112,7 +113,7 @@ def test_translate_runs_the_dag_condition(workspace, tmp_path):
     assert all(r["context_strategy"] == "graft_baseline" for r in records)
     assert "memory_extraction" in results["calls"]["by_purpose"]
     assert "terminology_extraction" in results["calls"]["by_purpose"]
-    assert glossary["version"] == "dummy-government-v2-gazette" and glossary["sha256"]
+    assert glossary["version"] == "dummy-government-v3-parallel-letters" and glossary["sha256"]
     assert stats["n_terminology_matches"] > 0
     assert any(record["metadata"]["terminology_entry_ids"] for record in records)
 
@@ -209,7 +210,7 @@ def test_source_only_run_writes_translation_without_corpus_scores(workspace, tmp
     def unexpected_comet(*args, **kwargs):
         pytest.fail("COMET must not be invoked without references")
 
-    monkeypatch.setattr("mats_stod.cli.add_comet_if_enabled", unexpected_comet)
+    monkeypatch.setattr("mats_stod.evaluation.comet_metric.CometMetric.score", unexpected_comet)
     source_dir = tmp_path / "source-only" / "notice"
     source_dir.mkdir(parents=True)
     (source_dir / "notice.ta").write_text("அரச சுற்றறிக்கை.", encoding="utf-8")

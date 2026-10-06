@@ -72,3 +72,22 @@ def test_missing_lite_repo_says_how_to_clone(tmp_path):
     metric = XCometMetric("myyycroft/XCOMET-lite", lite_repo=str(tmp_path / "nope"))
     with pytest.raises(RuntimeError, match="git clone"):
         metric._load()
+
+
+def test_predict_uses_worker_when_comet_sets_multiprocessing_context():
+    calls = []
+
+    class Model:
+        def predict(self, data, **kwargs):
+            calls.append((data, kwargs))
+            return NS(scores=[0.75], metadata=NS(error_spans=[[]]))
+
+    metric = XCometMetric()
+    metric._model = Model()
+    assert metric.score(["source"], ["translation"], ["reference"]) == ([0.75], [[]])
+    assert calls == [
+        (
+            [{"src": "source", "mt": "translation", "ref": "reference"}],
+            {"batch_size": 8, "gpus": 0, "num_workers": 1, "progress_bar": False},
+        )
+    ]

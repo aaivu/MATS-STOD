@@ -8,11 +8,11 @@ the model in that case).
 
 from __future__ import annotations
 
-import re
 from statistics import mean
 from typing import Any
 
-_PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
+from .units import document_means, prepare_units
+from .units import paragraph_units as paragraph_units  # compatibility for existing callers
 
 
 class CometMetric:
@@ -57,18 +57,6 @@ class CometMetric:
         return [float(x) for x in output.scores]
 
 
-def paragraph_units(src: str, hyp: str, ref: str) -> tuple[list[str], list[str], list[str]]:
-    """Split into aligned paragraphs, or fall back to the whole document."""
-    parts = [
-        [p.strip() for p in _PARAGRAPH_BREAK.split(text.strip()) if p.strip()]
-        for text in (src, hyp, ref)
-    ]
-    s, h, r = parts
-    if s and len(s) == len(h) == len(r):
-        return s, h, r
-    return [src.strip()], [hyp.strip()], [ref.strip()]
-
-
 def score_documents(
     metric: CometMetric | Any,
     sources: list[str],
@@ -76,22 +64,9 @@ def score_documents(
     references: list[str],
 ) -> list[float]:
     """One COMET score per document."""
-    units_s: list[str] = []
-    units_h: list[str] = []
-    units_r: list[str] = []
-    owner: list[int] = []
-    for i, (s, h, r) in enumerate(zip(sources, hypotheses, references, strict=True)):
-        us, uh, ur = paragraph_units(s, h, r)
-        units_s += us
-        units_h += uh
-        units_r += ur
-        owner += [i] * len(us)
-
+    units_s, units_h, units_r, owner = prepare_units(sources, hypotheses, references)
     scores = metric.score(units_s, units_h, units_r)
-    per_doc: list[list[float]] = [[] for _ in sources]
-    for i, sc in zip(owner, scores, strict=True):
-        per_doc[i].append(sc)
-    return [round(mean(x), 4) for x in per_doc]
+    return document_means(scores, owner, len(sources))
 
 
 def add_comet(

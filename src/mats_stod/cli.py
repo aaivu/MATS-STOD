@@ -14,17 +14,21 @@ from typing import Any
 import typer
 
 from .config import Settings, load_settings
-from .evaluation.comet_metric import add_comet_if_enabled
-from .evaluation.metrics import score_corpus, score_document
+from .evaluation.inputs import directory_inputs, saved_run_inputs
 from .evaluation.report import write_report
+from .evaluation.runner import (
+    METRICS,
+    EvaluationDocument,
+    EvaluationResult,
+    evaluate_documents,
+    requirements,
+)
 from .evaluation.terminology import aggregate_terminology_scores
-from .evaluation.xcomet_metric import add_xcomet_if_enabled
 from .io.env import credential_status, load_env_file
 from .io.parallel import (
     TranslationDiscovery,
     discover_translation_inputs,
     load_parallel,
-    load_text_dir,
 )
 from .io.runs import RunDir
 from .io.split import create_split, select
@@ -203,37 +207,91 @@ def _print_translation_discovery(settings: Settings, discovery: TranslationDisco
 
 @app.command()
 def eval(
-    hyp: str = typer.Option(..., "--hyp", help="Directory of hypothesis .txt files."),
-    ref: str = typer.Option(..., "--ref", help="Directory of reference .txt files."),
+    hyp: str | None = typer.Option(None, "--hyp", help="Directory of hypothesis .txt files."),
+    ref: str | None = typer.Option(None, "--ref", help="Directory of reference .txt files."),
+    src: str | None = typer.Option(None, "--src", help="Directory of source .txt files."),
+    saved_run: Path | None = typer.Option(None, "--run", help="Existing translation run."),
+    data: str | None = typer.Option(None, "--data", help="Source/reference corpus for --run."),
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
-    max_docs: int | None = typer.Option(None, "--max-docs"),
+    max_docs: int | None = typer.Option(None, "--max-docs", min=1),
     dry_run: bool = typer.Option(False, "--dry-run"),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Score a directory of translations against references."""
-    settings = _settings(config, experiment, source, target)
-    hyps = load_text_dir(hyp)
-    refs = load_text_dir(ref)
-    shared = sorted(set(hyps) & set(refs))
-    if not shared:
-        raise typer.BadParameter("no file stems are shared between --hyp and --ref")
-    if max_docs is not None:
-        shared = shared[:max_docs]
+    """Run enabled quality metrics on text directories or a saved translation run."""
+    if saved_run is not None and any(value is not None for value in (hyp, ref, src)):
+        raise typer.BadParameter("--run cannot be combined with --hyp, --ref or --src")
+    if saved_run is None and (hyp is None or ref is None or data is not None):
+        raise typer.BadParameter("use --run [--data CORPUS], or --hyp DIR --ref DIR [--src DIR]")
+    try:
+        if saved_run is not None:
+            documents, saved_source, saved_target, notes = saved_run_inputs(
+                saved_run, data, max_docs
+            )
+            if (source is not None and source != saved_source) or (
+                target is not None and target != saved_target
+            ):
+                raise ValueError("language flags conflict with the saved run direction")
+            source, target = saved_source, saved_target
+        else:
+            documents, notes = directory_inputs(hyp, ref, src)
+        settings = _settings(config, experiment, source, target)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    documents = documents[:max_docs] if max_docs is not None else documents
+    typer.echo(f"Selected documents: {len(documents)}")
+    typer.echo("Enabled metrics: " + ", ".join(
+        label for name, label in METRICS.items()
+        if getattr(settings.evaluation, f"{name}_enabled")
+    ))
+    if dry_run:
+        for doc in documents:
+            typer.echo(f"  {doc.doc_id}: source={doc.source is not None}, "
+                       f"reference={doc.reference is not None}")
+        if settings.evaluation.comet_enabled or settings.evaluation.xcomet_enabled:
+            missing = [d.doc_id for d in documents if d.reference is not None and d.source is None]
+            if missing:
+                typer.echo(f"Missing source text for learned metrics: {missing}; supply --src")
+        for issue in requirements(settings.evaluation):
+            typer.echo(issue)
+        typer.echo("Dry run: no models loaded, no scores or output files written.")
+        return
+    # Always create a new evaluation, even for repeated scoring within one second.
+    from uuid import uuid4
 
-    missing = sorted((set(hyps) | set(refs)) - set(shared))
-    doc_scores = [score_document(d, hyps[d], refs[d], settings.evaluation) for d in shared]
-    corpus = score_corpus([hyps[d] for d in shared], [refs[d] for d in shared], settings.evaluation)
+    from .io.runs import new_run_id
 
-    run = RunDir.create(settings, prefix="eval", run_id=run_id, dry_run=dry_run)
-    notes = [f"Scored {len(shared)} documents from {hyp} against {ref}."]
-    if missing:
-        notes.append(f"Ignored {len(missing)} unmatched files: {missing[:10]}")
-    write_report(run, settings, doc_scores, corpus, None, extra={"notes": notes})
-    typer.echo(f"chrF++ {corpus.chrf}  BLEU {corpus.bleu}  documents {corpus.n_docs}")
+    run_id = run_id or f"{new_run_id('eval')}_{uuid4().hex[:8]}"
+    output_path = Path(settings.paths.runs) / run_id
+    if output_path.exists():
+        raise typer.BadParameter("evaluation output already exists; use a fresh --run-id")
+    if saved_run is not None and output_path.resolve().is_relative_to(saved_run.resolve()):
+        raise typer.BadParameter("evaluation output must be outside the original run")
+    run = RunDir.create(settings, prefix="eval", run_id=run_id)
+    result = evaluate_documents(documents, settings.evaluation)
+    write_report(run, settings, result.documents, result.corpus, None, extra={
+        **result.report_extra(), "notes": notes,
+        "source_run": str(saved_run.resolve()) if saved_run else None,
+    })
+    _print_evaluation(result)
     typer.echo(f"Report: {run.path / 'report.md'}")
+    if result.failed:
+        raise typer.Exit(code=1)
+
+
+def _print_evaluation(result: EvaluationResult) -> None:
+    for name, status in result.statuses.items():
+        label = METRICS[name]
+        if status["status"] == "completed":
+            score = (getattr(result.corpus, name) if name in {"chrf", "bleu"}
+                     else result.corpus.extra[name])
+            prefix = f"{label} score:" if name in {"comet", "xcomet"} else label
+            typer.echo(f"{prefix} {score}  documents {status['n_docs']}")
+        else:
+            typer.echo(f"{label}: {status['status']}" +
+                       (f" — {status['reason']}" if "reason" in status else ""))
 
 
 @app.command()
@@ -251,6 +309,8 @@ def translate(
     provider: str | None = typer.Option(None, "--provider", help="gemini, openai_compat, fake."),
     max_docs: int | None = typer.Option(None, "--max-docs", min=1),
     dry_run: bool = typer.Option(False, "--dry-run"),
+    skip_evaluation: bool = typer.Option(False, "--skip-evaluation",
+                                       help="Write translations without running evaluation."),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
     """Run the complete translation pipeline over folders in data/parallel."""
@@ -270,7 +330,7 @@ def translate(
     llm = build_llm(settings, dry_run=dry_run)
     run = RunDir.create(settings, prefix="translate-dag", run_id=run_id, dry_run=dry_run)
 
-    hyps, refs, srcs, doc_scores = [], [], [], []
+    evaluation_documents = []
     terminology_scores = []
     terminology_operational = {
         "candidates": 0, "matches": 0, "unmatched": 0, "latency_s": 0.0,
@@ -280,7 +340,8 @@ def translate(
     with SqliteSaver.from_conn_string(str(checkpoint_path(run))) as checkpointer:
         for pair in pairs:
             try:
-                result = translate_document(pair, settings, llm, checkpointer)
+                result = translate_document(pair, settings, llm, checkpointer,
+                                            evaluate=not skip_evaluation and not dry_run)
             except Exception as exc:
                 run.log("document_failed", doc_id=pair.doc_id,
                         condition=settings.translation.condition,
@@ -309,32 +370,22 @@ def translate(
                 kinds[kind] = kinds.get(kind, 0) + count
             typer.echo(f"Translated: {pair.doc_id}")
             typer.echo(f"Output: {run.path / 'documents' / pair.doc_id / 'translation.txt'}")
-            if result.reference_text is not None:
-                score = score_document(
-                    pair.doc_id, result.output_text, result.reference_text, settings.evaluation
-                )
-                hyps.append(result.output_text)
-                refs.append(result.reference_text)
-                srcs.append(pair.source_text)
-                doc_scores.append(score)
-                typer.echo(f"Evaluation: chrF++ {score.chrf}  BLEU {score.bleu}")
-            else:
+            evaluation_documents.append(EvaluationDocument(
+                pair.doc_id, result.output_text, result.reference_text, pair.source_text
+            ))
+            if result.reference_text is None:
                 typer.echo(
                     f"Evaluation: skipped — no {settings.langs.target_name} reference file"
                 )
             run.log(
                 "translated", doc_id=pair.doc_id, segments=len(result.segments),
                 reference_available=result.reference_text is not None,
-                evaluated=result.reference_text is not None,
+                evaluation_pending=not skip_evaluation and result.reference_text is not None,
             )
 
-    corpus = score_corpus(hyps, refs, settings.evaluation) if doc_scores else None
-    xcomet_spans = None
-    if corpus is not None:
-        add_comet_if_enabled(settings.evaluation, doc_scores, corpus, srcs, hyps, refs)
-        xcomet_spans = add_xcomet_if_enabled(
-            settings.evaluation, doc_scores, corpus, srcs, hyps, refs
-        )
+    evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
+                                    skip=skip_evaluation, dry_run=dry_run)
+    doc_scores, corpus = evaluation.documents, evaluation.corpus
     flagged = [
         {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
         for p in pairs
@@ -352,7 +403,7 @@ def translate(
         llm.ledger,
         extra={
             "flagged_segments": flagged,
-            "xcomet_error_spans": xcomet_spans,
+            **evaluation.report_extra(),
             "terminology_method": settings.terminology.method if terminology_active else None,
             "terminology_evaluation": (
                 aggregate_terminology_scores(terminology_scores) if terminology_active else None
@@ -374,7 +425,7 @@ def translate(
                 "selected_folders": len(pairs),
                 "translated_documents": len(pairs),
                 "evaluated_documents": len(doc_scores),
-                "source_only_documents": len(pairs) - len(doc_scores),
+                "source_only_documents": sum(p.reference_text is None for p in pairs),
                 "skipped_folders": [
                     {"doc_id": item.doc_id, "reason": item.reason}
                     for item in discovery.skipped
@@ -384,20 +435,12 @@ def translate(
     )
     typer.echo(f"Translated documents: {len(pairs)}")
     typer.echo(f"Evaluated documents: {len(doc_scores)}")
-    if corpus is None:
+    if corpus is None and all(p.reference_text is None for p in pairs):
         typer.echo("Corpus evaluation: unavailable — no reference files")
-    else:
-        comet = (corpus.extra or {}).get("comet")
-        xcomet = (corpus.extra or {}).get("xcomet")
-        typer.echo(
-            f"Corpus evaluation: chrF++ {corpus.chrf}  BLEU {corpus.bleu}"
-            f"  documents {corpus.n_docs}"
-        )
-        if comet is not None:
-            typer.echo(f"COMET score: {comet}")
-        if xcomet is not None:
-            typer.echo(f"xCOMET score: {xcomet}")
+    _print_evaluation(evaluation)
     typer.echo(f"Report: {run.path / 'report.md'}")
+    if evaluation.failed:
+        raise typer.Exit(code=1)
 
 
 @app.command()
@@ -424,11 +467,16 @@ def compare(
 
     payload = run_comparison(pairs, settings, llm, run)
     for cond in payload["conditions"]:
-        typer.echo(
-            f"{cond['name']:<20} chrF++ {cond['chrf']:<8} BLEU {cond['bleu']:<8} "
-            f"calls {cond['calls']:<5}"
-        )
+        typer.echo(f"{cond['name']}  calls {cond['calls']}")
+        for name, status in cond["evaluation_status"].items():
+            if status["status"] == "completed":
+                typer.echo(f"{METRICS[name]} {cond[name]}  documents {status['n_docs']}")
+            else:
+                typer.echo(f"{METRICS[name]}: {status['status']} " + status.get("reason", ""))
     typer.echo(f"Table: {run.path / 'comparison.md'}")
+    if any(s["status"] == "failed" for c in payload["conditions"]
+           for s in c["evaluation_status"].values()):
+        raise typer.Exit(code=1)
 
 
 @app.command()

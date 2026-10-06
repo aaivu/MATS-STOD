@@ -110,7 +110,17 @@ If you already have this checkout, open a terminal in its root folder instead.
 uv sync --dev --extra gemini --extra comet
 ```
 
-This installs the application, test tools, Google SDK and COMET for real translations.
+This installs the application, test tools, Google SDK and the COMET library used by
+both COMET and XCOMET. Default evaluation uses chrF++, BLEU and XCOMET-lite;
+the separate COMET model is disabled. XCOMET-lite also needs its code repository
+(run once from the project root, if the directory does not already exist):
+
+```bash
+git clone --depth 1 https://github.com/NL2G/xCOMET-lite vendor/xCOMET-lite
+```
+
+Model weights are downloaded on first scoring. To translate before installing
+evaluation dependencies, use `translate --skip-evaluation`.
 For an offline-only setup without the Google SDK, use `uv sync --dev` instead.
 
 For referenced translations, keep both `--extra gemini` and `--extra comet` on
@@ -130,13 +140,11 @@ You do not need to activate `.venv`: `uv run` selects the project environment.
 **All platforms**
 
 ```text
-uv run mats-stod make-split --data data/samples
-uv run mats-stod compare --provider fake --data data/samples --portion all
+uv run mats-stod translate --provider fake --data data/samples --portion all --source si --target ta --skip-evaluation
 ```
 
-Create the split only once; `make-split` refuses to overwrite an existing split.
-If it already exists, skip that command. The fake provider uses scripted
-responses, so this checks the pipeline without making real model calls.
+The fake provider uses scripted responses, and `--skip-evaluation` avoids learned
+model downloads, so this checks the translation pipeline entirely offline.
 
 Outputs land in `runs/<run_id>/`:
 
@@ -290,7 +298,7 @@ uv run mats-stod translate --data data/samples --portion all --source ta --targe
 
 Each document folder needs a file for the selected source language, such as
 `notice.si` or `notice.ta`. A target-language file in the same folder is
-optional: when present it is used to report chrF++ and BLEU; when absent the
+optional: when present it is used by the enabled evaluation metrics; when absent the
 translation is still written and evaluation is marked unavailable. Output
 paths are printed after every document.
 
@@ -298,7 +306,7 @@ Translation defaults to `--portion all`. To select `--portion dev` or
 `--portion test`, first create the configured split file with `mats-stod make-split`.
 A missing split file or unsupported portion is an error; translation does not
 silently fall back to the full corpus. In mixed batches, reference-based metrics
-(including optional COMET) score only documents with target references.
+(including COMET and XCOMET) score only documents with target references.
 
 Open the files in `runs/<run_id>/` to inspect the results. If Sinhala or Tamil
 appears as boxes in your terminal, open the UTF-8 output in an editor with a
@@ -347,7 +355,8 @@ to verify access to the configured model and region.
 | `compare-terminology RUN...` | Validate and compare completed terminology experiment runs |
 | `segment` | Segment with GRAFT and score against gold |
 | `build-graph` | Build the discourse graph with GRAFT, score against gold |
-| `eval --hyp DIR --ref DIR` | Score two directories of `.txt` files |
+| `eval --run RUN [--data CORPUS]` | Run enabled metrics on saved translations |
+| `eval --hyp DIR --ref DIR [--src DIR]` | Run enabled metrics on matching `.txt` files |
 | `annotate-template DOC` | Write a hand-editable gold annotation file |
 | `annotate-import FILE` | Convert a filled-in template into gold JSON |
 | `make-split` | Create the fixed dev/test split, once |
@@ -365,6 +374,63 @@ Direction is set with `--source` and `--target`, or by an experiment overlay:
 uv run mats-stod translate --source ta --target si
 uv run mats-stod translate --experiment configs/experiments/raw_context.yaml
 ```
+
+## Translation quality evaluation
+
+Configure evaluation directly in `configs/default.yaml`. No experiment overlay
+is required. The normal configuration enables `chrf_enabled`, `bleu_enabled`
+and `xcomet_enabled`, and disables `comet_enabled`. To run COMET as well, enable
+it; to use only COMET as the learned metric, also disable XCOMET. The optional
+`comet.yaml` and `xcomet.yaml` overlays select the corresponding learned metric.
+All other metric parameters remain in the same `evaluation` block. The primary
+metric must be enabled unless all four metrics are disabled.
+
+`translate` runs enabled metrics after translation finishes. XCOMET does not
+participate in translation. `compare` uses the same evaluation runner and records
+the same quality metrics in its condition reports and comparison table.
+
+```bash
+# Translate, then evaluate (the default).
+uv run mats-stod translate --source si --target ta --doc-id testing_01
+
+# Translate without any evaluation, including terminology gold scoring.
+uv run mats-stod translate --source si --target ta --doc-id testing_01 --skip-evaluation
+
+# Evaluate a previous run with today's evaluation settings, without LLM calls.
+uv run mats-stod eval --run runs/20260928T133917Z_translate-dag --data data/parallel
+
+# Check inputs and local dependencies without downloading or scoring.
+uv run mats-stod eval --run runs/20260928T133917Z_translate-dag --data data/parallel --dry-run
+
+# Separate directories: use matching file stems, for example testing_01.txt.
+uv run mats-stod eval --src evaluation_inputs/source --hyp evaluation_inputs/translations --ref evaluation_inputs/reference
+```
+
+`eval --run` reads the original direction and saved translations, but uses the
+current `--config` (default: `configs/default.yaml`) and optional `--experiment`
+overlays for metric selection. New translations save source/reference input
+snapshots, so `--data` can be omitted when rescoring them. Older runs need their
+original corpus; `--data` explicitly selects that corpus. Supplied corpus texts
+are hashed in the evaluation results, not assumed to be unchanged historical inputs.
+`--source` and `--target` remain language codes; `--src` is a text directory.
+
+Every evaluation writes a fresh run with `results.json`, `report.md`, and
+`config_used.yaml`; it does not overwrite the original translation run. Results
+preserve the existing `corpus.chrf`, `corpus.bleu` and `corpus.extra` keys. Disabled
+basic metrics have null scores. `evaluation_status` records completed, disabled,
+skipped and failed metrics, document counts and failure reasons; `evaluation_inputs`
+records text hashes. XCOMET spans remain in `xcomet_error_spans` when available.
+
+Documents without references are explicitly skipped. Missing source text fails
+enabled COMET/XCOMET scoring while allowing chrF++/BLEU results to be saved.
+Model/dependency failures also preserve successful scores and cause a nonzero
+command exit. Disabled models are never loaded. `eval --dry-run` neither scores
+nor writes output files. `--max-docs` limits documents deterministically.
+
+Standalone `eval` covers translation quality only. Terminology, segmentation
+and graph gold evaluation retain their existing pipeline workflows. Learned
+metrics retain the existing mean-over-paragraphs scoring when paragraph counts
+match, otherwise whole-document scoring; long inputs may exceed model limits.
 
 ## GRAFT memory baseline
 
@@ -544,9 +610,10 @@ in Sinhala and dropping it from ශ්‍රී produces a different word.
 - **No real corpus yet.** `data/samples/` holds four hand-written synthetic
   documents, committed so tests and demos run. They are not government text and
   must never be reported as results.
-- **COMET requires an optional model download.** It is enabled for referenced
-  translation runs and requires the `comet` dependency extra. Its score supplements
-  chrF++ and BLEU; it does not replace terminology-specific evaluation.
+- **Learned metrics require model downloads.** XCOMET-lite is enabled by default;
+  COMET is disabled. Both require the `comet` dependency extra, and XCOMET-lite
+  also requires its code repository. Their scores supplement chrF++ and BLEU;
+  they do not replace terminology-specific evaluation.
 - **Memory extraction can be wrong.** Schema validation checks structure, not
   semantic correctness. Memory and earlier-value conflict resolution still need
   evaluation on Sinhala–Tamil documents. Automatic correction and document review

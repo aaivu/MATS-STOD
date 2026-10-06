@@ -91,17 +91,19 @@ terminology:
 
 evaluation:
   primary_metric: chrf++
+  chrf_enabled: true
+  bleu_enabled: true
   bleu_tokenize: none
   chrf_word_order: 2
   chrf_char_order: 6
   chrf_beta: 2
   bootstrap_resamples: 1000
   bootstrap_seed: 12345
-  comet_enabled: true
+  comet_enabled: false
   comet_model: Unbabel/wmt22-comet-da
   comet_batch_size: 8
   comet_gpus: 0
-  xcomet_enabled: false
+  xcomet_enabled: true
   xcomet_model: myyycroft/XCOMET-lite
   xcomet_batch_size: 8
   xcomet_gpus: 0
