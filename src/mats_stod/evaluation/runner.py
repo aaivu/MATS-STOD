@@ -11,11 +11,19 @@ from statistics import mean
 from typing import Any
 
 from ..config import EvaluationSettings
+from ..llm.client import CachedLLM
 from .comet_metric import CometMetric, score_documents
+from .llm_judge import JudgeAssessment, judge_document, requires_reference, score_range
 from .metrics import CorpusScore, DocScore, score_corpus, score_document
 from .xcomet_metric import XCometMetric, score_documents_xcomet
 
-METRICS = {"chrf": "chrF++", "bleu": "BLEU", "comet": "COMET", "xcomet": "xCOMET"}
+METRICS = {
+    "chrf": "chrF++",
+    "bleu": "BLEU",
+    "comet": "COMET",
+    "xcomet": "xCOMET",
+    "llm_judge": "LLM judge",
+}
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,7 @@ class EvaluationResult:
     statuses: dict[str, dict[str, Any]] = field(default_factory=dict)
     error_spans: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     inputs: list[dict[str, Any]] = field(default_factory=list)
+    judge_assessments: dict[str, JudgeAssessment] = field(default_factory=dict)
 
     @property
     def failed(self) -> bool:
@@ -48,12 +57,24 @@ class EvaluationResult:
 
     def report_extra(self) -> dict[str, Any]:
         return {"evaluation_status": self.statuses, "evaluation_inputs": self.inputs,
-                "xcomet_error_spans": self.error_spans or None}
+                "xcomet_error_spans": self.error_spans or None,
+                "llm_judge_assessments": {
+                    doc_id: assessment.model_dump()
+                    for doc_id, assessment in self.judge_assessments.items()
+                } or None}
 
 
 def requirements(settings: EvaluationSettings) -> list[str]:
     """Local checks only: no model imports, initialization or network access."""
     issues = []
+    if settings.llm_judge_enabled:
+        from ..prompts.registry import available
+
+        if settings.llm_judge_prompt_version not in available():
+            issues.append(
+                f"Unknown LLM judge prompt {settings.llm_judge_prompt_version!r}; "
+                "choose one of the versioned prompts under prompts/judge."
+            )
     if settings.comet_enabled or settings.xcomet_enabled:
         if importlib.util.find_spec("comet") is None:
             issues.append("Missing comet dependency: uv sync --dev --extra gemini --extra comet")
@@ -80,7 +101,8 @@ def _learned(
 
 def evaluate_documents(
     documents: list[EvaluationDocument], settings: EvaluationSettings, *,
-    skip: bool = False, dry_run: bool = False,
+    skip: bool = False, dry_run: bool = False, llm: CachedLLM | None = None,
+    source_lang: str = "source language", target_lang: str = "target language",
 ) -> EvaluationResult:
     """Evaluate enabled metrics independently; retain successful scores on failure."""
     if len({d.doc_id for d in documents}) != len(documents):
@@ -102,10 +124,73 @@ def evaluate_documents(
                                      len(d.reference.strip())) for d in eligible]
         result.corpus = CorpusScore(None, None, len(eligible))
     for name in METRICS:
-        status = {"status": "disabled", "n_docs": 0,
-                  "skipped_documents": [d.doc_id for d in documents if d.reference is None]}
+        if name == "llm_judge":
+            missing_input = []
+            if settings.llm_judge_enabled:
+                needs_reference = requires_reference(settings.llm_judge_prompt_version)
+                missing_input = [
+                    d.doc_id for d in documents
+                    if d.source is None or (needs_reference and d.reference is None)
+                ]
+        else:
+            missing_input = [d.doc_id for d in documents if d.reference is None]
+        status = {"status": "disabled", "n_docs": 0, "skipped_documents": missing_input}
         result.statuses[name] = status
         if not getattr(settings, f"{name}_enabled"):
+            continue
+        if name == "llm_judge":
+            status["prompt_version"] = settings.llm_judge_prompt_version
+            low, high = score_range(settings.llm_judge_prompt_version)
+            status["scale"] = f"{low}-{high}; higher is better"
+            if skip or dry_run:
+                status.update(status="skipped", reason="evaluation explicitly skipped" if skip
+                              else "dry run; no scorers executed")
+                continue
+            if not documents:
+                status.update(status="skipped", reason="no documents")
+                continue
+            if missing_input:
+                missing_sources = [d.doc_id for d in documents if d.source is None]
+                missing_references = (
+                    [d.doc_id for d in documents if d.reference is None]
+                    if requires_reference(settings.llm_judge_prompt_version)
+                    else []
+                )
+                details = []
+                if missing_sources:
+                    details.append(f"source text: {missing_sources}")
+                if missing_references:
+                    details.append(f"reference text: {missing_references}")
+                reason = f"Missing required judge input ({'; '.join(details)})"
+                status.update(status="failed", reason=reason)
+                continue
+            if llm is None:
+                status.update(status="failed", reason="LLM judge client was not provided")
+                continue
+            try:
+                for document in documents:
+                    result.judge_assessments[document.doc_id] = judge_document(
+                        document, settings, llm, source_lang, target_lang
+                    )
+                scores = [item.score for item in result.judge_assessments.values()]
+                status.update(
+                    status="completed",
+                    n_docs=len(scores),
+                    mean_score=round(mean(scores), 4),
+                    model=llm.model,
+                    aggregation="mean of document scores",
+                )
+                if result.corpus is not None and len(eligible) == len(documents):
+                    result.corpus.extra["llm_judge"] = round(mean(scores), 4)
+            except Exception as exc:  # retain completed assessments and expose failure
+                scores = [item.score for item in result.judge_assessments.values()]
+                status.update(
+                    status="failed",
+                    n_docs=len(scores),
+                    reason=f"{type(exc).__name__}: {exc}",
+                )
+                if scores:
+                    status["mean_score"] = round(mean(scores), 4)
             continue
         if name in {"comet", "xcomet"}:
             status["model"] = getattr(settings, f"{name}_model")
