@@ -382,8 +382,34 @@ is required. The normal configuration enables `chrf_enabled`, `bleu_enabled`
 and `xcomet_enabled`, and disables `comet_enabled`. To run COMET as well, enable
 it; to use only COMET as the learned metric, also disable XCOMET. The optional
 `comet.yaml` and `xcomet.yaml` overlays select the corresponding learned metric.
-All other metric parameters remain in the same `evaluation` block. The primary
-metric must be enabled unless all four metrics are disabled.
+The optional LLM judge is controlled by `evaluation.llm_judge_enabled`; it uses
+the configured LLM provider and model and is disabled by default. Select one of
+the versioned templates with `evaluation.llm_judge_prompt_version`:
+`judge/v1_holistic`, `judge/v2_rubric`, or `judge/v3_error_focused`. Each returns
+a 1–5 quality score and rationale. Add new prompt versions as separate Jinja
+files under `src/mats_stod/prompts/judge/`; runs archive the selected template.
+The judge requires source text but not a reference translation. Its model calls
+are cached and counted with the other LLM calls. All other metric parameters
+remain in the same `evaluation` block. The primary metric must be enabled unless
+all metrics are disabled.
+
+For GEMBA-style source + MT + human-reference scoring on a continuous 0–100
+scale, choose `judge/v4_gemba_template_3` or `judge/v6_gemba_template_6`. Both
+require a reference translation. Template 6 includes the requested accuracy,
+context, grammar, syntax, and readability criteria. The corresponding overlays
+are `llm_judge_gemba_template_3.yaml` and `llm_judge_gemba_template_6.yaml`.
+
+Ready-to-run overlays are provided for comparing the judge templates. Each keeps
+chrF++/BLEU enabled and turns off model-based COMET/XCOMET so the judge runs
+without an additional evaluation-model download:
+
+```bash
+uv run mats-stod eval --run runs/<translation-run> --experiment configs/experiments/llm_judge_holistic.yaml
+uv run mats-stod eval --run runs/<translation-run> --experiment configs/experiments/llm_judge_rubric.yaml
+uv run mats-stod eval --run runs/<translation-run> --experiment configs/experiments/llm_judge_error_focused.yaml
+uv run mats-stod eval --run runs/<translation-run> --experiment configs/experiments/llm_judge_gemba_template_3.yaml
+uv run mats-stod eval --run runs/<translation-run> --experiment configs/experiments/llm_judge_gemba_template_6.yaml
+```
 
 `translate` runs enabled metrics after translation finishes. XCOMET does not
 participate in translation. `compare` uses the same evaluation runner and records
@@ -396,7 +422,7 @@ uv run mats-stod translate --source si --target ta --doc-id testing_01
 # Translate without any evaluation, including terminology gold scoring.
 uv run mats-stod translate --source si --target ta --doc-id testing_01 --skip-evaluation
 
-# Evaluate a previous run with today's evaluation settings, without LLM calls.
+# Evaluate a previous run with today's evaluation settings (LLM judge is off by default).
 uv run mats-stod eval --run runs/20260928T133917Z_translate-dag --data data/parallel
 
 # Check inputs and local dependencies without downloading or scoring.
@@ -404,6 +430,9 @@ uv run mats-stod eval --run runs/20260928T133917Z_translate-dag --data data/para
 
 # Separate directories: use matching file stems, for example testing_01.txt.
 uv run mats-stod eval --src evaluation_inputs/source --hyp evaluation_inputs/translations --ref evaluation_inputs/reference
+
+# The judge can also score source/hypothesis pairs without reference files.
+uv run mats-stod eval --hyp evaluation_inputs/translations --src evaluation_inputs/source --experiment configs/experiments/llm_judge_rubric.yaml
 ```
 
 `eval --run` reads the original direction and saved translations, but uses the
@@ -421,8 +450,10 @@ basic metrics have null scores. `evaluation_status` records completed, disabled,
 skipped and failed metrics, document counts and failure reasons; `evaluation_inputs`
 records text hashes. XCOMET spans remain in `xcomet_error_spans` when available.
 
-Documents without references are explicitly skipped. Missing source text fails
-enabled COMET/XCOMET scoring while allowing chrF++/BLEU results to be saved.
+Reference-based metrics skip documents without references. Missing source text
+fails enabled COMET/XCOMET/LLM-judge scoring while allowing other scores to be
+saved. The LLM judge can score source-only documents; its score and
+per-document rationale are saved in the evaluation results and report.
 Model/dependency failures also preserve successful scores and cause a nonzero
 command exit. Disabled models are never loaded. `eval --dry-run` neither scores
 nor writes output files. `--max-docs` limits documents deterministically.

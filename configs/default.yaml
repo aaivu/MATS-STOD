@@ -109,6 +109,10 @@ evaluation:
   xcomet_batch_size: 8
   xcomet_gpus: 0
   xcomet_lite_repo: vendor/xCOMET-lite
+  llm_judge_enabled: false
+  llm_judge_prompt_version: judge/v3_error_focused
+  llm_judge_max_output_tokens: 512
+  llm_judge_temperature: 0.0
 
 paths:
   parallel: data/parallel
