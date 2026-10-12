@@ -325,6 +325,11 @@ def translate(
 
     source, target = _resolve_translation_direction(source, target)
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
+    if settings.translation.condition in {"fixed_context_translation_only", "fixed_context_e1"}:
+        raise typer.BadParameter(
+            "Use translate-fixed-context --sentences <existing sentence file> for this "
+            "experiment. The translate command runs graph processing."
+        )
     discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
     pairs = discovery.pairs
     _print_translation_discovery(settings, discovery)
@@ -446,6 +451,146 @@ def translate(
     typer.echo(f"Evaluated documents: {len(doc_scores)}")
     if corpus is None and all(p.reference_text is None for p in pairs):
         typer.echo("Corpus evaluation: unavailable — no reference files")
+    _print_evaluation(evaluation)
+    typer.echo(f"Report: {run.path / 'report.md'}")
+    if evaluation.failed:
+        raise typer.Exit(code=1)
+
+
+@app.command("translate-fixed-context")
+def translate_fixed_context(
+    sentences: Path | None = typer.Option(None, "--sentences", exists=True, dir_okay=False,
+                                         help="Existing sentence-per-line file or ordered sentence JSON."),
+    data: str | None = typer.Option(None, "--data", help="Parallel sentence-level corpus directory."),
+    doc_id: str | None = typer.Option(None, "--doc-id", help="Select one document; omit for all."),
+    portion: str = typer.Option("all", "--portion", help="all, dev or test."),
+    max_docs: int | None = typer.Option(None, "--max-docs", min=1),
+    config: str | None = typer.Option(None, "--config"),
+    experiment: list[str] | None = typer.Option(None, "--experiment"),
+    source: str | None = typer.Option(None, "--source"),
+    target: str | None = typer.Option(None, "--target"),
+    provider: str | None = typer.Option(None, "--provider"),
+    model: str | None = typer.Option(None, "--model"),
+    dry_run: bool = typer.Option(False, "--dry-run"),
+    skip_evaluation: bool = typer.Option(False, "--skip-evaluation"),
+    run_id: str | None = typer.Option(None, "--run-id"),
+) -> None:
+    """Translate existing sentence lines and score all documents in one report."""
+    from .io.text import read_text
+    from .pipelines.fixed_context import (
+        MODES, assemble_translation, build_terminology_agent, load_sentences, translate_sentences,
+    )
+
+    if sentences is not None and data is not None:
+        raise typer.BadParameter("Use --data for a corpus or --sentences for one file, not both")
+    if doc_id is not None and (doc_id in {".", ".."} or "/" in doc_id or "\\" in doc_id):
+        raise typer.BadParameter("doc-id must be a single directory name")
+    settings = _settings(config, experiment, source, target, model=model, provider=provider)
+    if settings.translation.condition not in MODES:
+        raise typer.BadParameter("Use a fixed-context translation-only or E1 experiment configuration")
+
+    discovery = None
+    if sentences is not None:
+        if doc_id is None:
+            raise typer.BadParameter("--doc-id is required with --sentences")
+        inputs = [(doc_id, sentences, None, read_text(sentences))]
+    else:
+        discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
+        _print_translation_discovery(settings, discovery)
+        inputs = [(pair.doc_id, pair.source_path, pair.reference_text, pair.source_text)
+                  for pair in discovery.pairs]
+
+    # Validate every supplied sentence file before making any model calls.
+    prepared = []
+    for document_id, path, reference, source_text in inputs:
+        try:
+            ordered = load_sentences(path, document_id)
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        prepared.append((document_id, path, reference, source_text, ordered))
+
+    llm = build_llm(settings, dry_run=dry_run)
+    try:
+        terminology_agent = build_terminology_agent(settings, llm)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    run = RunDir.create(settings, prefix="translate-fixed-context", run_id=run_id,
+                        dry_run=dry_run)
+    if terminology_agent is not None:
+        run.write_json("glossary_snapshot.json", terminology_agent.glossary.snapshot())
+    term_ops = {"candidates": 0, "matches": 0, "unmatched": 0, "latency_s": 0.0,
+                "resolution_methods": {}, "source_term_kinds": {}}
+    evaluation_documents = []
+    summaries = []
+    flagged = []
+    for document_id, path, reference, source_text, ordered in prepared:
+        base = f"documents/{document_id}"
+        records = translate_sentences(ordered, settings, llm, terminology_agent)
+        terms = [r.metadata["terminology"] for r in records if "terminology" in r.metadata]
+        if terminology_agent is not None:
+            run.write_json(f"{base}/terminology.json", terms)
+            for term in terms:
+                term_ops["candidates"] += len(term["candidates"])
+                term_ops["matches"] += len(term["matches"])
+                term_ops["unmatched"] += len(term["unmatched_candidates"])
+                term_ops["latency_s"] += term["latency_s"]
+                for match in term["matches"]:
+                    for method in match["resolution_methods"]:
+                        counts = term_ops["resolution_methods"]
+                        counts[method] = counts.get(method, 0) + 1
+                    counts = term_ops["source_term_kinds"]
+                    kind = match["source_term_kind"]
+                    counts[kind] = counts.get(kind, 0) + 1
+        output = assemble_translation(path, ordered, records)
+        run.write_json(f"{base}/records.json", records)
+        run.write_text(f"{base}/translation.txt", output)
+        run.write_json(f"{base}/evaluation_input.json", {
+            "source": source_text, "reference": reference,
+        })
+        evaluation_documents.append(EvaluationDocument(document_id, output, reference, source_text))
+        summaries.append({
+            "doc_id": document_id, "sentence_file": str(path.resolve()),
+            "n_sentences": len(ordered), "n_translations": len(records),
+            "reference_available": reference is not None,
+            "terminology_matches": sum(len(term["matches"]) for term in terms),
+        })
+        flagged.extend({"doc_id": document_id, "seg_id": record.seg_id, "flag": flag}
+                       for record in records for flag in record.flags)
+        run.log("translated", doc_id=document_id, sentences=len(ordered), condition=settings.translation.condition)
+        typer.echo(f"Translated {document_id}: {len(records)} sentences; {run.path / base / 'translation.txt'}")
+
+    evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
+                                    skip=skip_evaluation, dry_run=dry_run)
+    summary = {
+        "input_directory": str(discovery.root) if discovery else str(sentences.parent),
+        "discovered_folders": discovery.discovered_count if discovery else 1,
+        "valid_folders": discovery.valid_count if discovery else 1,
+        "selected_folders": len(prepared), "translated_documents": len(prepared),
+        "evaluated_documents": len(evaluation.documents),
+        "source_only_documents": sum(doc.reference is None for doc in evaluation_documents),
+        "skipped_folders": [{"doc_id": item.doc_id, "reason": item.reason}
+                            for item in discovery.skipped] if discovery else [],
+        "translation_mode": settings.translation.condition,
+        "terminology_method": "python_scan" if terminology_agent else None,
+        "context_before": settings.translation.context_before,
+        "context_after": settings.translation.context_after,
+        "documents": summaries,
+    }
+    run.write_json("input_summary.json", summary)
+    write_report(run, settings, evaluation.documents, evaluation.corpus, llm.ledger, extra={
+        **evaluation.report_extra(), "input_summary": summary, "flagged_segments": flagged,
+        "terminology_method": "python_scan" if terminology_agent else None,
+        "terminology_operational": term_ops if terminology_agent else None,
+        "notes": [
+            f"Fixed original sentence lines: {settings.translation.context_before} previous + "
+            f"target + {settings.translation.context_after} following; "
+            "no sentence splitting, graph or memory agents.",
+            ("E1 python_scan on target sentences only; no terminology LLM calls."
+             if terminology_agent else "Terminology disabled for this experiment.")
+        ],
+    })
+    typer.echo(f"Translated documents: {len(prepared)}")
+    typer.echo(f"Evaluated documents: {len(evaluation.documents)}")
     _print_evaluation(evaluation)
     typer.echo(f"Report: {run.path / 'report.md'}")
     if evaluation.failed:

@@ -760,3 +760,48 @@ the bundled dummy glossary includes pairs curated from some test documents.
 
 The GRAFT E1 experiment (`terminology_e1_python_scan.yaml`) remains separate and
 is not the appropriate treatment for isolating terminology in the LLM-only control.
+
+### Fixed context with E1 terminology (3, 5 or 7 sentences)
+
+Use the same sentence lines, fixed windows and translator as the translation-only
+baseline, with the existing E1 `python_scan` terminology method added before each
+translation. E1 deterministically scans **the target sentence only** against the
+configured glossary. It makes no terminology LLM calls. Approved source/target
+pairs are passed through the existing translator's conditional terminology block;
+neighbors remain context only. If the target has no glossary match, the block is
+omitted. No splitting, graph construction, graph traversal or memory agent runs.
+
+These separate configurations retain the earlier baselines for comparison:
+
+| Window | Context | E1 experiment configuration |
+|---|---|---|
+| 3 sentences | 1 previous + target + 1 following | `configs/experiments/fixed_context_3_sentences_e1.yaml` |
+| 5 sentences | 2 previous + target + 2 following | `configs/experiments/fixed_context_5_sentences_e1.yaml` |
+| 7 sentences | 3 previous + target + 3 following | `configs/experiments/fixed_context_7_sentences_e1.yaml` |
+
+For example, run all Sinhala-to-Tamil documents and evaluate in the same folder:
+
+```sh
+uv run --no-sync mats-stod translate-fixed-context --data data/parallel --portion all --experiment configs/experiments/fixed_context_3_sentences_e1.yaml --source si --target ta --run-id fixed-context-3-e1-all-si-ta
+```
+
+Change `3` to `5` or `7` in both the configuration filename and run ID to compare
+window sizes. For Tamil-to-Sinhala, use `--source ta --target si` and a run ID
+ending in `ta-si`. The glossary direction follows the language flags. Keep the
+same translation model, prompt, dataset and evaluation settings as the matching
+translation-only runs so terminology is the added experimental variable.
+
+The `terminology.glossary_path` in your resolved settings selects the glossary
+(currently `data/glossaries/imported.si-ta.json` in `configs/default.yaml`).
+It is validated before translation begins. The run saves `glossary_snapshot.json`
+with its hash, per-document `terminology.json`, and the approved pairs and exact
+prompts in `records.json`. `report.md` includes per-document translation quality,
+corpus scores and aggregate terminology operation counts. `input_summary.json`
+also records each document's matched-term count. E1's candidate count is zero
+because it performs direct glossary scanning rather than LLM candidate extraction;
+match counts measure detections, not translation quality or terminology accuracy.
+
+Use these dedicated fixed-context E1 configurations directly. The older
+`terminology_e1_python_scan.yaml` selects the GRAFT pipeline and should not be
+combined with this experiment. The fixed-context translation-only modes still
+bypass terminology even if another setting enables it.

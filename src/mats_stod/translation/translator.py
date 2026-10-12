@@ -46,12 +46,13 @@ class Translator:
         terminology: TerminologyRecord | None = None,
     ) -> str:
         terminology_payload = terminology.prompt_payload() if terminology is not None else []
-        return render(
+        prompt = render(
             self.settings.translation.prompt_version,
             source_lang=self.settings.langs.source_name,
             target_lang=self.settings.langs.target_name,
             domain_note=self.settings.translation.domain_note,
-            context_block=context.text,
+            context_block=("" if self.settings.translation.condition in {"fixed_context_translation_only", "fixed_context_e1"}
+                           else context.text),
             segment=source_text,
             linebreak_token=LINEBREAK_TOKEN,
             context_mode=self.settings.translation.condition,
@@ -61,6 +62,22 @@ class Translator:
                 else ""
             ),
         )
+
+        if self.settings.translation.condition in {"fixed_context_translation_only", "fixed_context_e1"}:
+            prompt += (
+                "\n\nFixed sentence context (source sentences only):\n"
+                + context.text.partition("\n\nFollowing context:")[0]
+                + "\n\nTarget sentence:\n" + source_text
+                + "\n\nFollowing context:"
+                + context.text.partition("\n\nFollowing context:")[2]
+                + "\n\nTranslate ONLY the target sentence. Use the previous and following "
+                "sentences only as context to understand meaning, references, pronouns, "
+                "entities, and document-level consistency. Do not translate the previous "
+                "or following context sentences. Do not add information from the context "
+                "that is not present in the target sentence. Return only the target "
+                'translation in the existing JSON object with key "translation".'
+            )
+        return prompt
 
     def translate_segment(
         self,

@@ -166,8 +166,11 @@ class ProtectSettings(BaseModel):
 
 class TranslationSettings(BaseModel):
     condition: Literal[
-        "graft_baseline", "dag_raw_context", "single_llm_document"
+        "graft_baseline", "dag_raw_context", "single_llm_document",
+        "fixed_context_translation_only", "fixed_context_e1"
     ] = "graft_baseline"
+    context_before: Literal[1, 2, 3] = 2
+    context_after: Literal[1, 2, 3] = 2
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
     #: Rough characters-per-token for Sinhala/Tamil used only for budgeting

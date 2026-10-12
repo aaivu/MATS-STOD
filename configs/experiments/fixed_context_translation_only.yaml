@@ -1,0 +1,7 @@
+run_name: fixed_context_translation_only
+translation:
+  condition: fixed_context_translation_only
+  context_before: 2
+  context_after: 2
+terminology:
+  enabled: false
