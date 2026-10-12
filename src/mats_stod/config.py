@@ -165,7 +165,9 @@ class ProtectSettings(BaseModel):
 
 
 class TranslationSettings(BaseModel):
-    condition: Literal["graft_baseline", "dag_raw_context"] = "graft_baseline"
+    condition: Literal[
+        "graft_baseline", "dag_raw_context", "single_llm_document"
+    ] = "graft_baseline"
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
     #: Rough characters-per-token for Sinhala/Tamil used only for budgeting
@@ -179,6 +181,8 @@ class TranslationSettings(BaseModel):
     #: context reaches (DiscourseGraph.ancestors' max_depth).
     dag_context_depth: int = Field(default=2, ge=0)
     retry_on_parse_failure: int = 1
+    #: Whole-document requests fail above this estimated input + output budget.
+    request_token_limit: int = Field(default=32000, gt=0)
     protect: ProtectSettings = Field(default_factory=ProtectSettings)
 
 
@@ -197,7 +201,7 @@ class MemorySettings(BaseModel):
 class TerminologySettings(BaseModel):
     enabled: bool = True
     method: Literal["llm_exact", "python_scan", "llm_lookup_form", "hybrid"] = "hybrid"
-    glossary_path: str = "data/glossaries/dummy_government.si-ta.json"
+    glossary_path: str = "data/glossaries/imported.si-ta.json"
     prompt_version: str = "terminology_v1"
     max_output_tokens: int = Field(default=1024, gt=0)
     thinking_budget: int | None = 0
@@ -226,14 +230,27 @@ class EvaluationSettings(BaseModel):
     xcomet_batch_size: int = Field(default=8, gt=0)
     xcomet_gpus: int = Field(default=0, ge=0)  # 0 = CPU
     xcomet_lite_repo: str = "vendor/xCOMET-lite"
+    llm_judge_enabled: bool = False
+    llm_judge_prompt_version: Literal[
+        "judge/v1_holistic",
+        "judge/v2_rubric",
+        "judge/v3_error_focused",
+        "judge/v4_gemba_template_3",
+        "judge/v6_gemba_template_6",
+    ] = "judge/v1_holistic"
+    llm_judge_max_output_tokens: int = Field(default=512, gt=0)
+    llm_judge_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
 
     @model_validator(mode="after")
     def validate_primary(self) -> EvaluationSettings:
         primary = {"chrf++": "chrf", "chrf": "chrf", "bleu": "bleu",
-                   "comet": "comet", "xcomet": "xcomet"}.get(self.primary_metric.lower())
+                   "comet": "comet", "xcomet": "xcomet",
+                   "llm_judge": "llm_judge"}.get(self.primary_metric.lower())
         if primary is None:
-            raise ValueError("primary_metric must be chrf++, bleu, comet or xcomet")
-        enabled = [name for name in ("chrf", "bleu", "comet", "xcomet")
+            raise ValueError(
+                "primary_metric must be chrf++, bleu, comet, xcomet or llm_judge"
+            )
+        enabled = [name for name in ("chrf", "bleu", "comet", "xcomet", "llm_judge")
                    if getattr(self, f"{name}_enabled")]
         if enabled and primary not in enabled:
             raise ValueError("primary_metric must be enabled (or disable all metrics)")

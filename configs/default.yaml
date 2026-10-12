@@ -57,13 +57,14 @@ graph:
   prompt_version: edge/v1
 
 translation:
-  condition: graft_baseline # dag_raw_context is the explicit comparison condition
+  condition: graft_baseline # also dag_raw_context or single_llm_document
   prompt_version: translate/v1
   domain_note: "Official government document. Formal register. Preserve numbers, dates and reference codes exactly."
   chars_per_token_estimate: 2.5
   context_token_budget: 2000
   dag_context_depth: 2
   retry_on_parse_failure: 1
+  request_token_limit: 32000 # whole-document input + output estimate; never split/truncate
   protect:
     enabled: true
     check_digits: true
@@ -81,7 +82,7 @@ memory:
 terminology:
   enabled: true
   method: hybrid
-  glossary_path: data/glossaries/dummy_government.si-ta.json
+  glossary_path: data/glossaries/imported.si-ta.json
   prompt_version: terminology_v1
   max_output_tokens: 1024
   thinking_budget: 0
@@ -108,6 +109,10 @@ evaluation:
   xcomet_batch_size: 8
   xcomet_gpus: 0
   xcomet_lite_repo: vendor/xCOMET-lite
+  llm_judge_enabled: false
+  llm_judge_prompt_version: judge/v3_error_focused
+  llm_judge_max_output_tokens: 512
+  llm_judge_temperature: 0.0
 
 paths:
   parallel: data/parallel

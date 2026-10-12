@@ -214,7 +214,8 @@ class GeminiClient(LLMClient):
                     cached=False,
                     model=self.model,
                     latency_s=latency,
-                    raw={"thoughts_tokens": thoughts},
+                    raw={"thoughts_tokens": thoughts,
+                         "finish_reason": "MAX_TOKENS" if _hit_token_cap(resp) else ""},
                 )
             except Exception as exc:  # noqa: BLE001 - provider errors vary
                 last_error = exc

@@ -106,7 +106,12 @@ def test_skip_evaluation_and_dry_run_never_load_scorers(settings, tmp_path, monk
     payload = json.loads((saved / "results.json").read_text())
     assert payload["corpus"] is None
     assert payload["input_summary"]["source_only_documents"] == 0
-    assert all(s["status"] == "skipped" for s in payload["evaluation_status"].values())
+    assert all(
+        status["status"] == "skipped"
+        for name, status in payload["evaluation_status"].items()
+        if name != "llm_judge"
+    )
+    assert payload["evaluation_status"]["llm_judge"]["status"] == "disabled"
     assert "no reference files" not in (saved / "report.md").read_text()
     output = invoke("eval", "--config", config, "--run", saved, "--dry-run").output
     assert "Enabled metrics: chrF++, BLEU, COMET, xCOMET" in output

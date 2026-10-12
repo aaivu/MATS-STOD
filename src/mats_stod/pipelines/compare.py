@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -14,6 +15,7 @@ from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..llm.client import CachedLLM
 from ..llm.ledger import CallLedger
+from ..prompts.registry import prompt_text
 from .dag_translate import (
     checkpoint_path,
     strategy_name,
@@ -36,6 +38,7 @@ class ConditionResult:
     flagged_segments: int
     comet: float | None = None
     xcomet: float | None = None
+    llm_judge: float | None = None
     evaluation_status: dict[str, Any] = field(default_factory=dict)
     logical_requests: int = 0
     provider_calls: int = 0
@@ -59,11 +62,18 @@ def run_condition(
     condition = strategy_name(settings)
     sub = run.subdir(f"conditions/{condition}")
     cond_run = RunDir(sub, settings, dry_run=run.dry_run)
+    if settings.evaluation.llm_judge_enabled:
+        version = settings.evaluation.llm_judge_prompt_version
+        cond_run.write_text(f"prompts/{version}.jinja", prompt_text(version))
 
     documents = []
     flagged = 0
 
-    with SqliteSaver.from_conn_string(str(checkpoint_path(cond_run))) as checkpointer:
+    checkpoint_context = (
+        nullcontext(None) if condition == "single_llm_document" else
+        SqliteSaver.from_conn_string(str(checkpoint_path(cond_run)))
+    )
+    with checkpoint_context as checkpointer:
         for pair in pairs:
             try:
                 result = translate_document(pair, settings, llm, checkpointer,
@@ -78,7 +88,14 @@ def run_condition(
                                                 pair.reference_text, pair.source_text))
             flagged += int(result.stats.get("n_flagged_segments", 0))
 
-    evaluation = evaluate_documents(documents, settings.evaluation, dry_run=run.dry_run)
+    evaluation = evaluate_documents(
+        documents,
+        settings.evaluation,
+        dry_run=run.dry_run,
+        llm=llm,
+        source_lang=settings.langs.source_name,
+        target_lang=settings.langs.target_name,
+    )
     corpus = evaluation.corpus
     slice_ledger = CallLedger(calls=llm.ledger.calls[before:])
     write_report(cond_run, settings, evaluation.documents, corpus, slice_ledger,
@@ -97,6 +114,7 @@ def run_condition(
         flagged_segments=flagged,
         comet=corpus.extra.get("comet") if corpus else None,
         xcomet=corpus.extra.get("xcomet") if corpus else None,
+        llm_judge=evaluation.statuses["llm_judge"].get("mean_score"),
         evaluation_status=evaluation.statuses,
         logical_requests=len(llm.ledger.request_purposes) - requests_before,
         provider_calls=len(llm.ledger.provider_purposes) - providers_before,
@@ -115,6 +133,7 @@ def render_comparison(
             r.bleu,
             r.comet if r.comet is not None else "",
             r.xcomet if r.xcomet is not None else "",
+            r.llm_judge if r.llm_judge is not None else "",
             r.logical_requests,
             r.cache_hits,
             r.provider_calls,
@@ -132,6 +151,7 @@ def render_comparison(
             "BLEU",
             "COMET",
             "xCOMET",
+            "LLM judge (1-5)",
             "logical requests",
             "cached",
             "provider calls",

@@ -66,6 +66,7 @@ class OpenAICompatClient(LLMClient):
                     tokens_out=int(getattr(usage, "completion_tokens", 0) or 0),
                     model=self.model,
                     latency_s=latency,
+                    raw={"finish_reason": resp.choices[0].finish_reason},
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = exc

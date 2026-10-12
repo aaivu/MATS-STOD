@@ -1,0 +1,8 @@
+run_name: llm_judge_rubric
+
+evaluation:
+  primary_metric: llm_judge
+  comet_enabled: false
+  xcomet_enabled: false
+  llm_judge_enabled: true
+  llm_judge_prompt_version: judge/v2_rubric

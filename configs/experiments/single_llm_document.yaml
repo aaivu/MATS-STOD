@@ -1,0 +1,9 @@
+# Direct full-document translation: no segmentation, graph, memory or glossary.
+run_name: single_llm_document
+translation:
+  condition: single_llm_document
+  request_token_limit: 32000
+terminology:
+  enabled: false
+llm:
+  max_output_tokens: 8192

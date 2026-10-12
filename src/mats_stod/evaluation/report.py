@@ -88,13 +88,30 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             rows.append(["COMET", corpus["extra"]["comet"], corpus["n_docs"]])
         if "xcomet" in (corpus.get("extra") or {}):
             rows.append(["xCOMET", corpus["extra"]["xcomet"], corpus["n_docs"]])
+        judge_status = (results.get("evaluation_status") or {}).get("llm_judge", {})
+        if "llm_judge" in (corpus.get("extra") or {}):
+            rows.append([f"LLM judge ({judge_status.get('scale', '1-5').split(';')[0]})",
+                         corpus["extra"]["llm_judge"],
+                         judge_status.get("n_docs", corpus["n_docs"])])
         lines.append(_table(["metric", "score", "documents"], rows))
+    elif (
+        (results.get("evaluation_status") or {}).get("llm_judge", {}).get("mean_score")
+        is not None
+    ):
+        judge_status = results["evaluation_status"]["llm_judge"]
+        lines.append("\n## LLM judge score\n")
+        lines.append(_table(
+            ["metric", f"mean score ({judge_status.get('scale', '1-5').split(';')[0]})",
+             "documents"],
+            [["LLM judge", judge_status["mean_score"], judge_status["n_docs"]]],
+        ))
 
     docs = results.get("documents") or []
     if docs:
         lines.append("\n## Per-document scores\n")
         has_comet = any("comet" in (d.get("extra") or {}) for d in docs)
         has_xcomet = any("xcomet" in (d.get("extra") or {}) for d in docs)
+        has_judge = any("llm_judge" in (d.get("extra") or {}) for d in docs)
         basic = [(key, label) for key, label in (("chrf", "chrF++"), ("bleu", "BLEU"))
                  if any(d.get(key) is not None for d in docs)]
         headers = ["doc_id", *[label for _, label in basic], "hyp chars", "ref chars"]
@@ -102,6 +119,11 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             headers.append("COMET")
         if has_xcomet:
             headers += ["xCOMET", "minor", "major", "critical"]
+        if has_judge:
+            judge_status = (results.get("evaluation_status") or {}).get("llm_judge", {})
+            headers.append(
+                f"LLM judge ({judge_status.get('scale', '1-5').split(';')[0]})"
+            )
         rows = []
         for d in docs:
             extra = d.get("extra") or {}
@@ -116,8 +138,27 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
                     extra.get("xcomet_major", ""),
                     extra.get("xcomet_critical", ""),
                 ]
+            if has_judge:
+                row.append(extra.get("llm_judge", ""))
             rows.append(row)
         lines.append(_table(headers, rows))
+
+    assessments = results.get("llm_judge_assessments") or {}
+    if assessments:
+        lines.append("\n## LLM judge assessments\n")
+        rows = [
+            [
+                doc_id,
+                assessment["score"],
+                assessment["prompt_version"],
+                assessment["model"],
+                (
+                    assessment.get("rationale") or "Not requested by this prompt"
+                ).replace("|", "\\|").replace("\r", " ").replace("\n", " "),
+            ]
+            for doc_id, assessment in assessments.items()
+        ]
+        lines.append(_table(["document", "score", "prompt", "model", "rationale"], rows))
 
     statuses = results.get("evaluation_status")
     if statuses:
@@ -127,9 +168,16 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
             [[name, s["status"], s["n_docs"], s.get("model", ""), s.get("reason", "")]
              for name, s in statuses.items()],
         ))
-        missing = sorted({doc for s in statuses.values() for doc in s["skipped_documents"]})
-        if missing:
-            lines.append(f"\nDocuments without references: {', '.join(missing)}\n")
+        missing_refs = sorted({
+            doc for name, status in statuses.items() if name != "llm_judge"
+            for doc in status["skipped_documents"]
+        })
+        if missing_refs:
+            lines.append(f"\nDocuments without references: {', '.join(missing_refs)}\n")
+        missing_sources = statuses.get("llm_judge", {}).get("skipped_documents", [])
+        if missing_sources:
+            lines.append(f"\nDocuments without source text for LLM judge: "
+                         f"{', '.join(missing_sources)}\n")
 
     input_summary = results.get("input_summary")
     if input_summary:
