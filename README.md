@@ -24,6 +24,10 @@ Both translation directions are supported everywhere: `si→ta` and `ta→si`.
 
 ## Setup: Windows, macOS and Linux
 
+For a model hosted on your own server, follow
+[Connect a server-hosted model](docs/server-model.md), including SSH forwarding,
+API credentials, and a one-document connection test.
+
 Follow steps 1–4 for an offline setup. For real Gemini translations through
 **Google Cloud Vertex AI**, continue with steps 5–6.
 

@@ -1,0 +1,16 @@
+# Connection test configuration for the current TranslateGemma deployment.
+# Confirm the currently served model ID before use if the server has changed.
+# Keep the endpoint and API key in .env; see docs/server-model.md.
+# check-llm auto-detects TranslateGemma and uses a direct translation probe.
+# This config does not make TranslateGemma compatible with the full pipeline.
+run_name: server_model_smoke_test
+llm:
+  provider: openai_compat
+  model: google/translategemma-12b-it
+  max_output_tokens: 4096
+  # Avoid reusing cached results while checking a new deployment.
+  use_cache: false
+translation:
+  condition: single_llm_document
+terminology:
+  enabled: false
