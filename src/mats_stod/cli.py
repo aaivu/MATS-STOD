@@ -34,7 +34,7 @@ from .io.parallel import (
 from .io.runs import RunDir
 from .io.split import create_split, select
 from .llm.factory import build_llm
-from .prompts.registry import prompt_text
+from .llm.probes import ProbeMode, resolve_probe
 
 app = typer.Typer(
     add_completion=False,
@@ -697,6 +697,12 @@ def show_config(
 @app.command("check-llm")
 def check_llm(
     config: str | None = typer.Option(None, "--config"),
+    probe: ProbeMode = typer.Option(
+        ProbeMode.auto, "--probe", help="Auto-detect the model or select a diagnostic request.",
+    ),
+    source: str = typer.Option("en", "--source", help="Translation probe source language."),
+    target: str = typer.Option("ta", "--target", help="Translation probe target language."),
+    text: str | None = typer.Option(None, "--text", help="Text for a translation probe."),
     send: bool = typer.Option(
         False, "--send", help="Actually send one tiny test call (costs a few tokens)."
     ),
@@ -711,6 +717,11 @@ def check_llm(
     typer.echo(f"provider : {settings.llm.provider}")
     typer.echo(f"backend  : {settings.llm.backend}")
     typer.echo(f"model    : {settings.llm.model}")
+    mode = resolve_probe(probe, settings.llm.model)
+    typer.echo(f"probe    : {mode.value}")
+    if mode == ProbeMode.translategemma:
+        typer.echo(f"Test: direct translation {source} -> {target} via /completions (128 tokens).")
+        typer.echo("This does not test extraction, JSON output, or the full pipeline.")
     typer.echo("")
     typer.echo("Environment:")
     for name, state in credential_status().items():
@@ -734,13 +745,39 @@ def check_llm(
     from .llm.base import Message
 
     try:
-        response = provider.complete(
-            [Message("user", "Reply with the single word: ok")],
-            max_output_tokens=8,
-            temperature=0.0,
-        )
+        if mode == ProbeMode.translategemma:
+            from .llm.base import LLMError
+            from .llm.openai_compat import OpenAICompatClient
+
+            if not isinstance(provider, OpenAICompatClient):
+                raise LLMError("The TranslateGemma probe requires llm.provider = openai_compat.")
+            if source not in settings.langs.names or target not in settings.langs.names:
+                raise LLMError("Add source/target language names to langs.names in your config.")
+            if text is None and source != "en":
+                raise LLMError("Provide --text in the source language when --source is not en.")
+            probe_text = text if text is not None else "Please submit your application."
+            if not probe_text.strip():
+                raise LLMError("Translation probe --text must not be empty.")
+            response = provider.check_translation(
+                text=probe_text, source=source, target=target,
+                source_name=settings.langs.names[source],
+                target_name=settings.langs.names[target],
+            )
+        else:
+            response = provider.complete(
+                [Message("user", "Reply with the single word: ok")],
+                max_output_tokens=8,
+                temperature=0.0,
+            )
+        if not response.text.strip() or response.raw.get("finish_reason") == "length":
+            raise ValueError("The probe returned empty or truncated output; check the server logs.")
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"Call failed: {exc}")
+        if mode == ProbeMode.translategemma:
+            typer.echo(
+                "This probe requires /v1/completions support. "
+                "Check the served model ID and server logs."
+            )
         raise typer.Exit(code=1) from exc
     typer.echo(
         f"Call succeeded. Reply: {response.text[:60]!r} "

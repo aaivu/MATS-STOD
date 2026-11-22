@@ -13,6 +13,7 @@ from typing import Any
 
 from ..config import LLMSettings
 from .base import LLMClient, LLMError, LLMResponse, Message
+from .probes import translation_probe_prompt
 
 
 class OpenAICompatClient(LLMClient):
@@ -32,7 +33,9 @@ class OpenAICompatClient(LLMClient):
         base_url = os.environ.get("OPENAI_BASE_URL")
         if not api_key:
             raise LLMError("OPENAI_API_KEY (or LLM_API_KEY) is not set.")
-        self._client = OpenAI(api_key=api_key, base_url=base_url)
+        self._client = OpenAI(
+            api_key=api_key, base_url=base_url, timeout=settings.timeout_s, max_retries=0,
+        )
         self.settings = settings
         self.model = settings.model
 
@@ -53,15 +56,40 @@ class OpenAICompatClient(LLMClient):
         if params.get("stop"):
             kwargs["stop"] = list(params["stop"])
 
+        return self._request(kwargs)
+
+    def check_translation(
+        self, *, text: str, source: str, target: str, source_name: str, target_name: str,
+    ) -> LLMResponse:
+        """Test TranslateGemma without passing through the server's chat template."""
+        return self._request({
+            "model": self.model,
+            "prompt": translation_probe_prompt(text, source, target, source_name, target_name),
+            "temperature": 0.0,
+            "max_tokens": 128,
+            "stop": ["<end_of_turn>", "<eos>"],
+            # The rendered prompt already includes BOS and turn delimiters.
+            "extra_body": {"add_special_tokens": False},
+        }, raw_completion=True)
+
+    def _request(
+        self, kwargs: dict[str, Any], *, raw_completion: bool = False,
+    ) -> LLMResponse:
         last_error: Exception | None = None
         for attempt in range(self.settings.max_retries):
             try:
                 started = time.perf_counter()
-                resp = self._client.chat.completions.create(**kwargs)
+                endpoint = (
+                    self._client.completions if raw_completion else self._client.chat.completions
+                )
+                resp = endpoint.create(**kwargs)
                 latency = time.perf_counter() - started
                 usage = resp.usage
+                content = (
+                    resp.choices[0].text if raw_completion else resp.choices[0].message.content
+                )
                 return LLMResponse(
-                    text=(resp.choices[0].message.content or "").strip(),
+                    text=(content or "").strip(),
                     tokens_in=int(getattr(usage, "prompt_tokens", 0) or 0),
                     tokens_out=int(getattr(usage, "completion_tokens", 0) or 0),
                     model=self.model,
