@@ -10,6 +10,14 @@ Graph-based Flow-aware Agentic Framework for Document-level Machine
 Translation*, EMNLP 2025 Industry Track, [arXiv
 2507.03311](https://arxiv.org/abs/2507.03311)).
 
+## License
+
+The proposed license for the original MATS-STOD source code and documentation
+is [Apache 2.0](LICENSE), pending confirmation from the project's rights holders.
+Datasets, glossaries, model weights, and third-party materials are outside this
+grant. See the [GRAFT license](https://github.com/himanshu-dutta/graft/blob/master/LICENSE)
+for the terms that apply to its reference implementation.
+
 ## Status
 
 | Stage | What it covers | State |
