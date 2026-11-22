@@ -14,15 +14,17 @@ from .runner import EvaluationDocument
 
 
 def directory_inputs(
-    hyp: str, ref: str, src: str | None,
+    hyp: str, ref: str | None, src: str | None,
 ) -> tuple[list[EvaluationDocument], list[str]]:
-    hyps, refs = load_text_dir(hyp), load_text_dir(ref)
+    hyps = load_text_dir(hyp)
+    refs = load_text_dir(ref) if ref else {}
     sources = load_text_dir(src) if src else {}
     if not hyps:
         raise ValueError("no hypothesis .txt files found")
     docs = [EvaluationDocument(key, text, refs.get(key), sources.get(key))
             for key, text in sorted(hyps.items())]
-    notes = [f"Hypotheses: {hyp}; references: {ref}; sources: {src or 'not supplied'}"]
+    notes = [f"Hypotheses: {hyp}; references: {ref or 'not supplied'}; "
+             f"sources: {src or 'not supplied'}"]
     unmatched = sorted((set(refs) | set(sources)) - set(hyps))
     if unmatched:
         notes.append(f"Ignored files without hypotheses: {unmatched}")
