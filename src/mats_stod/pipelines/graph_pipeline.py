@@ -62,17 +62,27 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
     seg = segment_document(pair, settings, llm)
     inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
-    structural = ([] if settings.translation.condition == "graft_baseline"
-                  else infer_structural_edges(seg.document, seg.segments))
-    inferred = inferrer.infer(seg.segments)
+    structural = []
+    if settings.translation.condition != "graft_baseline":
+        with llm.audit_stage("structural_edges", doc_id=pair.doc_id) as audit:
+            structural = infer_structural_edges(seg.document, seg.segments)
+            audit.update(n_edges=len(structural))
+    elif llm.trace is not None:
+        llm.trace.record_stage("structural_edges", "skipped", doc_id=pair.doc_id,
+                               reason="GRAFT uses continuation and inferred edges")
+    with llm.audit_stage("edge_inference", doc_id=pair.doc_id) as audit:
+        inferred = inferrer.infer(seg.segments)
+        audit.update(stats=inferred.stats)
 
-    graph, assembly = assemble_graph(
-        doc_id=seg.doc_id,
-        segments=seg.segments,
-        proposed=[*structural, *inferred.edges],
-        settings=settings,
-        raw_text=seg.document.raw_text,
-    )
+    with llm.audit_stage("graph_assembly", doc_id=pair.doc_id) as audit:
+        graph, assembly = assemble_graph(
+            doc_id=seg.doc_id,
+            segments=seg.segments,
+            proposed=[*structural, *inferred.edges],
+            settings=settings,
+            raw_text=seg.document.raw_text,
+        )
+        audit.update(stats=assembly.as_dict())
 
     stats = graph_stats(graph)
     stats.update(
@@ -127,6 +137,13 @@ def run_graph_build(
         write_mermaid(doc.graph, base / "graph.mmd")
         write_graphml(doc.graph, base / "graph.graphml")
         run.write_json(f"documents/{doc.doc_id}/graph_stats.json", doc.stats)
+        if llm.trace is not None:
+            llm.trace.record_stage(
+                "document_artifacts", "completed", doc_id=doc.doc_id, artifacts={
+                    "graph": llm.trace.artifact(f"documents/{doc.doc_id}/graph.json"),
+                    "stats": llm.trace.artifact(f"documents/{doc.doc_id}/graph_stats.json"),
+                },
+            )
         run.log(
             "graph_built",
             doc_id=doc.doc_id,

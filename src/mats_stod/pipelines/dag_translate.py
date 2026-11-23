@@ -31,6 +31,7 @@ from ..evaluation.terminology import load_terminology_gold, score_terminology
 from ..graph.export import write_graphml, write_json, write_mermaid
 from ..io.parallel import DocPair
 from ..io.runs import RunDir
+from ..io.workflow_trace import WorkflowTrace
 from ..llm.client import CachedLLM
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
@@ -114,6 +115,33 @@ def _translation_stats(
     }
 
 
+def _load_document_glossary(
+    pair: DocPair, settings: Settings, llm: CachedLLM, *, active: bool,
+) -> GlossaryStore | None:
+    if not active:
+        if llm.trace is not None:
+            reason = ("terminology disabled" if not settings.terminology.enabled
+                      else "translation condition has no terminology stage")
+            llm.trace.record_stage("terminology_extraction", "skipped", doc_id=pair.doc_id,
+                                   reason=reason)
+        return None
+
+    configured_path = settings.terminology.glossary_path
+    with llm.audit_stage("glossary_loading", doc_id=pair.doc_id,
+                         configured_path=configured_path) as audit:
+        glossary = GlossaryStore.from_settings(settings)
+        glossary.validate_direction(settings.langs.source, settings.langs.target)
+        if llm.trace is not None:
+            provenance = {
+                "resolved_path": str(glossary.path), "version": glossary.data.version,
+                "domain": glossary.data.domain, "sha256": glossary.content_hash,
+                "entry_count": len(glossary.data.entries),
+            }
+            llm.trace.record_glossary(doc_id=pair.doc_id, configured_path=configured_path,
+                                      **provenance)
+            audit.update(provenance)
+    return glossary
+
 
 def translate_whole_document(
     pair: DocPair, settings: Settings, llm: CachedLLM, *, evaluate: bool = True
@@ -127,9 +155,12 @@ def translate_whole_document(
     segments: list[Segment] = []
     records: list[TranslationRecord] = []
     terminology_records: list[TerminologyRecord] = []
-    glossary = GlossaryStore.from_settings(settings) if settings.terminology.enabled else None
-    if glossary is not None:
-        glossary.validate_direction(settings.langs.source, settings.langs.target)
+    glossary = _load_document_glossary(pair, settings, llm, active=settings.terminology.enabled)
+    if llm.trace is not None:
+        for stage in ("parsing", "segmentation", "edge_inference", "graph_assembly",
+                      "memory_extraction"):
+            llm.trace.record_stage(stage, "skipped", doc_id=pair.doc_id,
+                                   reason="whole-document translation")
     if pair.source_text.strip():
         segment = Segment(
             seg_id=f"{pair.doc_id}:document", doc_id=pair.doc_id, order=0,
@@ -140,10 +171,16 @@ def translate_whole_document(
         if glossary is not None:
             terminology = TerminologyAgent(settings, llm, glossary).extract(segment)
             terminology_records.append(terminology)
-        records.append(Translator(settings, llm).translate_segment(
+        records.append(Translator(settings, llm, glossary).translate_segment(
             segment, ContextBlock(text="", empty_reason="single_llm_document"),
             "single_llm_document", terminology=terminology,
         ))
+    elif llm.trace is not None:
+        if glossary is not None:
+            llm.trace.record_stage("terminology_extraction", "skipped", doc_id=pair.doc_id,
+                                   reason="empty source document")
+        llm.trace.record_stage("translation", "skipped", doc_id=pair.doc_id,
+                               reason="empty source document")
     terminology_evaluation = None
     if glossary is not None and evaluate and segments:
         gold = load_terminology_gold(
@@ -223,13 +260,13 @@ def _build_memory_app(
     """Terminology prepass, then the reading-order translate → memory loop."""
     builder = StateGraph(_TranslationState)
     segments = {s.seg_id: s for s in graph.segments}
-    translator = Translator(settings, llm)
     agent = MemoryAgent(settings, llm)
     terminology_agent: TerminologyAgent | None = None
     if settings.terminology.enabled:
         glossary = glossary or GlossaryStore.from_settings(settings)
         glossary.validate_direction(settings.langs.source, settings.langs.target)
         terminology_agent = TerminologyAgent(settings, llm, glossary)
+    translator = Translator(settings, llm, glossary)
 
     def terminology_node(sid):
         def run(state):
@@ -330,9 +367,10 @@ def translate_document(
     terminology_active = (
         settings.translation.condition == "graft_baseline" and settings.terminology.enabled
     )
-    glossary = GlossaryStore.from_settings(settings) if terminology_active else None
-    if glossary is not None:
-        glossary.validate_direction(settings.langs.source, settings.langs.target)
+    glossary = _load_document_glossary(pair, settings, llm, active=terminology_active)
+    if llm.trace is not None and settings.translation.condition == "dag_raw_context":
+        llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
+                               reason="raw-context translation")
     prompt_versions = [
         settings.segmentation.prompt_version,
         settings.graph.prompt_version,
@@ -370,6 +408,15 @@ def translate_document(
     ordered = sorted(doc.graph.segments, key=lambda s: s.order)
 
     if not ordered:
+        if llm.trace is not None:
+            if terminology_active:
+                llm.trace.record_stage("terminology_extraction", "skipped", doc_id=pair.doc_id,
+                                       reason="no segments")
+            if settings.translation.condition == "graft_baseline":
+                llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
+                                       reason="no segments")
+            llm.trace.record_stage("translation", "skipped", doc_id=pair.doc_id,
+                                   reason="no segments")
         return DocumentTranslation(
             doc_id=pair.doc_id,
             direction=pair.direction,
@@ -394,6 +441,21 @@ def translate_document(
             },
             glossary_snapshot=glossary.snapshot() if glossary is not None else None,
         )
+
+    if checkpoint and llm.trace is not None:
+        for channel, stage in (
+            ("terminology", "terminology_extraction"), ("records", "translation"),
+            ("memories", "memory_extraction"),
+        ):
+            reused_ids = set(saved.get(channel, {}))
+            # Successful parallel nodes can have pending writes even when
+            # another node prevented the whole superstep from committing.
+            for _, pending_channel, values in checkpoint.pending_writes or []:
+                if pending_channel == channel:
+                    reused_ids.update(values)
+            for segment in ordered:
+                if segment.seg_id in reused_ids:
+                    llm.trace.reuse_stage(stage, pair.doc_id, segment.seg_id)
 
     segments_by_id = {s.seg_id: s for s in ordered}
     translator = Translator(settings, llm)
@@ -473,7 +535,9 @@ def translate_document(
     )
 
 
-def write_document_artifacts(run: RunDir, result: DocumentTranslation) -> None:
+def write_document_artifacts(
+    run: RunDir, result: DocumentTranslation, trace: WorkflowTrace | None = None,
+) -> None:
     """Persist one document's artifacts so any stage can be re-run alone."""
     base = run.subdir("documents") / result.doc_id
     base.mkdir(parents=True, exist_ok=True)
@@ -508,6 +572,25 @@ def write_document_artifacts(run: RunDir, result: DocumentTranslation) -> None:
         write_json(result.graph, base / "graph.json")
         write_mermaid(result.graph, base / "graph.mmd")
         write_graphml(result.graph, base / "graph.graphml")
+    if trace is not None:
+        artifacts = {
+            "segments": "segments.json", "records": "records.json",
+            "translation": "translation.txt", "stats": "stats.json",
+        }
+        if result.strategy == "graft_baseline":
+            artifacts.update(memories="memories.json", memory_contexts="memory_contexts.json")
+        if result.terminology:
+            artifacts["terminology"] = "terminology.json"
+        if result.terminology_evaluation is not None:
+            artifacts["terminology_evaluation"] = "terminology_evaluation.json"
+        if result.segments and result.graph is not None:
+            artifacts["graph"] = "graph.json"
+        paths = {key: trace.artifact(f"documents/{result.doc_id}/{name}")
+                 for key, name in artifacts.items()}
+        if result.glossary_snapshot is not None:
+            paths["glossary_snapshot"] = trace.artifact("glossary_snapshot.json")
+        trace.record_stage("document_artifacts", "completed", doc_id=result.doc_id,
+                           artifacts=paths)
 
 
 def checkpoint_path(run: RunDir) -> Path:

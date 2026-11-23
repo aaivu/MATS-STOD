@@ -85,7 +85,11 @@ class GraftDiscourseSegmenter(Segmenter):
                         current[0].span.char_start : current[-1].span.char_end
                     ]
                     next_text = candidate.span.text_of(document.raw_text)
-                    decision, was_cached, ok = self._ask(discourse_text, next_text)
+                    decision, was_cached, ok = self._ask(
+                        discourse_text, next_text, document.doc_id,
+                        (start, current[-1].span.char_end),
+                        (candidate.span.char_start, candidate.span.char_end),
+                    )
                     calls += 1
                     cache_hits += int(was_cached)
                     if not ok:
@@ -120,7 +124,10 @@ class GraftDiscourseSegmenter(Segmenter):
 
     # -- helpers ----------------------------------------------------------
 
-    def _ask(self, discourse: str, next_sentence: str) -> tuple[bool, bool, bool]:
+    def _ask(
+        self, discourse: str, next_sentence: str, doc_id: str,
+        discourse_span: tuple[int, int], candidate_span: tuple[int, int],
+    ) -> tuple[bool, bool, bool]:
         """Ask whether `next_sentence` continues `discourse`.
 
         Returns (decision, cached, parsed_ok). An unparseable answer counts as
@@ -137,6 +144,9 @@ class GraftDiscourseSegmenter(Segmenter):
         response = self.llm.complete(
             [Message("user", prompt)],
             purpose="segmentation",
+            trace_context={"doc_id": doc_id, "prompt_version": self.seg_settings.prompt_version,
+                           "attempt": 1, "discourse_span": discourse_span,
+                           "candidate_span": candidate_span},
             # GRAFT wants one token. The cap is a little larger so a model that
             # answers "Yes." rather than "yes" is not truncated, and reasoning
             # is disabled: a thinking model charges its reasoning against this

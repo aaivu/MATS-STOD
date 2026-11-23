@@ -17,9 +17,11 @@ def normalize_term(value: str) -> str:
 
 
 class GlossaryStore:
-    def __init__(self, data: GlossaryData, content_hash: str) -> None:
+    def __init__(self, data: GlossaryData, content_hash: str, path: Path | None = None) -> None:
         self.data = data
         self.content_hash = content_hash
+        self.path = path
+        self.entries_by_id = {entry.id: entry for entry in data.entries}
         self._index: dict[str, dict[str, tuple[GlossaryEntry, str, str]]] = {
             "si": {},
             "ta": {},
@@ -49,12 +51,13 @@ class GlossaryStore:
         resolved = Path(path)
         if not resolved.is_absolute():
             resolved = REPO_ROOT / resolved
+        resolved = resolved.resolve()
         raw = resolved.read_bytes()
         try:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"invalid glossary JSON at {resolved}: {exc}") from exc
-        return cls(GlossaryData.model_validate(payload), hashlib.sha256(raw).hexdigest())
+        return cls(GlossaryData.model_validate(payload), hashlib.sha256(raw).hexdigest(), resolved)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GlossaryStore:

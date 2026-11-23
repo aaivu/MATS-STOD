@@ -40,19 +40,20 @@ def segment_document(
     pair: DocPair, settings: Settings, llm: CachedLLM
 ) -> DocumentSegmentation:
     """Segment one document and check the invariants before returning it."""
-    document = PlainTextParser().parse(
-        pair.source_text,
-        doc_id=pair.doc_id,
-        source_lang=pair.source_lang,
-        direction=pair.direction,
-    )
-    segmenter = GraftDiscourseSegmenter(settings, llm)
-    result = segmenter.segment(document)
+    with llm.audit_stage("parsing", doc_id=pair.doc_id) as audit:
+        document = PlainTextParser().parse(
+            pair.source_text, doc_id=pair.doc_id, source_lang=pair.source_lang,
+            direction=pair.direction,
+        )
+        audit.update(n_blocks=len(document.blocks), source_chars=len(document.raw_text))
 
-    # Invariants are enforced here, on every document, rather than in tests
-    # only: a segmentation that breaks them must not reach translation.
-    graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)
-    graph.validate_graph(raw_text=document.raw_text, allowed_edge_types=settings.graph.edge_types)
+    with llm.audit_stage("segmentation", doc_id=pair.doc_id) as audit:
+        result = GraftDiscourseSegmenter(settings, llm).segment(document)
+        graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)
+        graph.validate_graph(
+            raw_text=document.raw_text, allowed_edge_types=settings.graph.edge_types,
+        )
+        audit.update(stats=result.stats)
 
     return DocumentSegmentation(
         doc_id=pair.doc_id,
@@ -101,6 +102,13 @@ def run_segmentation(
         results.append(seg)
         run.write_json(f"documents/{seg.doc_id}/segments.json", seg.segments)
         run.write_json(f"documents/{seg.doc_id}/segmentation_stats.json", seg.stats)
+        if llm.trace is not None:
+            llm.trace.record_stage(
+                "document_artifacts", "completed", doc_id=seg.doc_id, artifacts={
+                    "segments": llm.trace.artifact(f"documents/{seg.doc_id}/segments.json"),
+                    "stats": llm.trace.artifact(f"documents/{seg.doc_id}/segmentation_stats.json"),
+                },
+            )
         run.log(
             "segmented",
             doc_id=seg.doc_id,

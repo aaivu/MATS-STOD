@@ -167,6 +167,7 @@ Outputs land in `runs/<run_id>/`:
 | `config_used.yaml` | Configuration used for the run |
 | `documents/<doc_id>/translation.txt` | Translated text |
 | `log.jsonl` | Event log |
+| `workflow_trace.json` | Stage outcomes, exact rendered prompts and glossary usage |
 
 The four sample document pairs are synthetic and must not be reported as
 research results.
@@ -654,6 +655,38 @@ Artifacts include `terminology.json`, optional `terminology_evaluation.json`, th
 term candidates, approved pairs, unmatched candidates, local memories, merged
 context, conflicts, prompts, and provenance. Call reports distinguish terminology
 extraction, memory extraction, and translation.
+
+### Inspect prompts and glossary usage
+
+Open `runs/<run_id>/workflow_trace.json` after running `translate`, `compare`,
+`segment`, `build-graph`, or `eval`. For `compare`, the trace is at the run
+root and its artifact paths include the condition. Each `prompt_calls` entry
+contains the rendered messages and request settings for one logical attempt,
+including retry text, cache hits, dry-run misses, and provider errors. Join
+`stage_id` to `stages[].id` to see the surrounding step and its outcome.
+
+In a run that translated `circular_01` with the government glossary, follow
+the ministry entry `gov-002` through the trace.
+
+1. Find the document's `terminology_extraction` stage and filter `matches` by
+   `entry_id`. Each match has a source span relative to its segment and a
+   resolution method. Use `invocation_id`, `doc_id`, and `glossary_sha256` to
+   locate the corresponding file path and version in `glossaries`.
+2. Find the translation request with the same invocation, document, and
+   `seg_id`. Check `glossary_pairs_in_prompt` for `gov-002`. A pair can be
+   approved by lookup and absent from the rendered prompt when the template
+   omits the glossary block.
+3. Check `target_term_evidence` in that request's translation stage. The
+   `matched_target_forms` list shows which preferred terms or approved aliases
+   occur literally in the target segment after NFC normalization. An empty
+   list means the literal check found no approved form. Use the
+   `document_artifacts` stage to open the saved translation.
+
+The hidden SQLite journal preserves history across invocations. On resume,
+`checkpoint_reused` stages link to prior recorded stages when available.
+An abrupt process stop can leave a request at `started`. The next invocation
+exports that history alongside its own requests. The trace marks missing
+history for checkpoints created before auditing was introduced.
 
 **Migration:** use a fresh run ID; prior raw-context checkpoints are incompatible.
 See [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md) for the code map and

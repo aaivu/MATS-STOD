@@ -104,7 +104,7 @@ uv run --extra openai mats-stod check-llm --config configs/server.yaml --send
 The first command checks configuration and creates the client without contacting
 the server. The second automatically chooses a diagnostic based on the model ID:
 
-- General chat models: asks for `ok` via `/v1/chat/completions` (eight-token cap).
+- General chat models: asks for `ok` via `/v1/chat/completions` (128-token cap to allow for reasoning).
 - TranslateGemma: translates `Please submit your application.` from English to
   Tamil via `/v1/completions` (128-token cap). It renders a text-only translation
   prompt with Gemma turn delimiters locally, bypassing the server's chat template.

@@ -52,90 +52,100 @@ class TerminologyAgent:
         self.glossary = glossary
 
     def extract(self, segment: Segment) -> TerminologyRecord:
-        started = time.perf_counter()
-        method = self.settings.terminology.method
-        candidates: list[TerminologyCandidate] = []
-        final_prompt = ""
-        tokens_in = tokens_out = 0
-        cached = True
-        failures: list[str] = []
+        with self.llm.audit_stage(
+            "terminology_extraction", doc_id=segment.doc_id, seg_id=segment.seg_id,
+            extraction_method=self.settings.terminology.method,
+        ) as audit:
+            started = time.perf_counter()
+            method = self.settings.terminology.method
+            candidates: list[TerminologyCandidate] = []
+            final_prompt = ""
+            tokens_in = tokens_out = 0
+            cached = True
+            failures: list[str] = []
 
-        if method != "python_scan":
-            candidates, final_prompt, tokens_in, tokens_out, cached, failures = (
-                self._extract_llm_candidates(segment)
-            )
-
-        matches = (
-            self.glossary.find_in_text(
-                segment.text, self.settings.langs.source, self.settings.langs.target
-            )
-            if method in {"python_scan", "hybrid"}
-            else []
-        )
-        unmatched: list[UnmatchedTerminologyCandidate] = []
-        if method != "python_scan":
-            allow_lookup_form = method in {"llm_lookup_form", "hybrid"}
-            for candidate in candidates:
-                hit = lookup_glossary(
-                    self.glossary,
-                    candidate.surface,
-                    self.settings.langs.source,
-                    self.settings.langs.target,
-                    self.glossary.data.domain,
+            if method != "python_scan":
+                candidates, final_prompt, tokens_in, tokens_out, cached, failures = (
+                    self._extract_llm_candidates(segment)
                 )
-                resolution_method = "llm_surface_exact"
-                if hit is None and allow_lookup_form:
+
+            matches = (
+                self.glossary.find_in_text(
+                    segment.text, self.settings.langs.source, self.settings.langs.target
+                )
+                if method in {"python_scan", "hybrid"}
+                else []
+            )
+            unmatched: list[UnmatchedTerminologyCandidate] = []
+            if method != "python_scan":
+                allow_lookup_form = method in {"llm_lookup_form", "hybrid"}
+                for candidate in candidates:
                     hit = lookup_glossary(
                         self.glossary,
-                        candidate.lookup_form,
+                        candidate.surface,
                         self.settings.langs.source,
                         self.settings.langs.target,
                         self.glossary.data.domain,
                     )
-                    resolution_method = "llm_lookup_form"
-                if hit is None:
-                    unmatched.append(UnmatchedTerminologyCandidate(
-                        surface_form=candidate.surface,
-                        lookup_form=candidate.lookup_form,
-                        reason=candidate.reason,
-                    ))
-                    continue
-                start = 0
-                while (at := segment.text.find(candidate.surface, start)) >= 0:
-                    end = at + len(candidate.surface)
-                    matches.append(
-                        TerminologyMatch(
-                            entry_id=hit.entry_id,
-                            definition=hit.definition,
-                            source_surface=segment.text[at:end],
-                            lookup_form=hit.matched_source,
-                            source_preferred=hit.source_preferred,
-                            target_preferred=hit.target_preferred,
-                            char_start=at,
-                            char_end=end,
-                            resolution_methods=[resolution_method],
-                            source_term_kind=hit.source_term_kind,
+                    resolution_method = "llm_surface_exact"
+                    if hit is None and allow_lookup_form:
+                        hit = lookup_glossary(
+                            self.glossary,
+                            candidate.lookup_form,
+                            self.settings.langs.source,
+                            self.settings.langs.target,
+                            self.glossary.data.domain,
                         )
-                    )
-                    start = end
+                        resolution_method = "llm_lookup_form"
+                    if hit is None:
+                        unmatched.append(UnmatchedTerminologyCandidate(
+                            surface_form=candidate.surface,
+                            lookup_form=candidate.lookup_form,
+                            reason=candidate.reason,
+                        ))
+                        continue
+                    start = 0
+                    while (at := segment.text.find(candidate.surface, start)) >= 0:
+                        end = at + len(candidate.surface)
+                        matches.append(
+                            TerminologyMatch(
+                                entry_id=hit.entry_id,
+                                definition=hit.definition,
+                                source_surface=segment.text[at:end],
+                                lookup_form=hit.matched_source,
+                                source_preferred=hit.source_preferred,
+                                target_preferred=hit.target_preferred,
+                                char_start=at,
+                                char_end=end,
+                                resolution_methods=[resolution_method],
+                                source_term_kind=hit.source_term_kind,
+                            )
+                        )
+                        start = end
 
-        return TerminologyRecord(
-            seg_id=segment.seg_id,
-            extraction_method=method,
-            candidates=candidates,
-            matches=_longest_non_overlapping(matches),
-            unmatched_candidates=list({item.surface_form: item for item in unmatched}.values()),
-            glossary_version=self.glossary.data.version,
-            glossary_hash=self.glossary.content_hash,
-            model=self.llm.model,
-            prompt_version=self.settings.terminology.prompt_version,
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
-            latency_s=round(time.perf_counter() - started, 6),
-            cached=cached,
-            parse_failures=failures,
-            prompt=final_prompt,
-        )
+            record = TerminologyRecord(
+                seg_id=segment.seg_id,
+                extraction_method=method,
+                candidates=candidates,
+                matches=_longest_non_overlapping(matches),
+                unmatched_candidates=list({item.surface_form: item for item in unmatched}.values()),
+                glossary_version=self.glossary.data.version,
+                glossary_hash=self.glossary.content_hash,
+                model=self.llm.model,
+                prompt_version=self.settings.terminology.prompt_version,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                latency_s=round(time.perf_counter() - started, 6),
+                cached=cached,
+                parse_failures=failures,
+                prompt=final_prompt,
+            )
+            if self.llm.trace is not None:
+                audit.update(glossary_sha256=record.glossary_hash, llm_used=method != "python_scan",
+                             **record.model_dump(mode="json", include={
+                                 "candidates", "matches", "unmatched_candidates", "parse_failures",
+                             }))
+            return record
 
     def _extract_llm_candidates(
         self, segment: Segment
@@ -162,6 +172,9 @@ class TerminologyAgent:
             response = self.llm.complete(
                 [Message("user", body)],
                 purpose="terminology_extraction",
+                trace_context={"doc_id": segment.doc_id, "seg_id": segment.seg_id,
+                               "prompt_version": self.settings.terminology.prompt_version,
+                               "attempt": attempt + 1},
                 schema=TERMINOLOGY_SCHEMA,
                 max_output_tokens=self.settings.terminology.max_output_tokens,
                 temperature=self.settings.llm.temperature,

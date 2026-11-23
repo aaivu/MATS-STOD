@@ -8,7 +8,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import mean
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..config import EvaluationSettings
 from ..llm.client import CachedLLM
@@ -16,6 +16,9 @@ from .comet_metric import CometMetric, score_documents
 from .llm_judge import JudgeAssessment, judge_document, requires_reference, score_range
 from .metrics import CorpusScore, DocScore, score_corpus, score_document
 from .xcomet_metric import XCometMetric, score_documents_xcomet
+
+if TYPE_CHECKING:
+    from ..io.workflow_trace import WorkflowTrace
 
 METRICS = {
     "chrf": "chrF++",
@@ -103,6 +106,7 @@ def evaluate_documents(
     documents: list[EvaluationDocument], settings: EvaluationSettings, *,
     skip: bool = False, dry_run: bool = False, llm: CachedLLM | None = None,
     source_lang: str = "source language", target_lang: str = "target language",
+    trace: WorkflowTrace | None = None,
 ) -> EvaluationResult:
     """Evaluate enabled metrics independently; retain successful scores on failure."""
     if len({d.doc_id for d in documents}) != len(documents):
@@ -248,4 +252,7 @@ def evaluate_documents(
                 if name == "xcomet":
                     result.error_spans.clear()
             status.update(status="failed", reason=f"{type(exc).__name__}: {exc}")
+    if trace is not None:
+        status = "failed" if result.failed else "completed" if active else "skipped"
+        trace.record_stage("evaluation", status, metrics=result.statuses)
     return result
