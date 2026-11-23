@@ -93,7 +93,7 @@ def test_general_model_keeps_chat_probe(server):
     endpoint, request = server.calls[0]
     assert endpoint == "chat"
     assert request["messages"] == [{"role": "user", "content": "Reply with the single word: ok"}]
-    assert request["max_tokens"] == 8
+    assert request["max_tokens"] == 128
 
 
 def test_explicit_probe_handles_served_alias(server):

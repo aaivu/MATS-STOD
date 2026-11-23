@@ -57,6 +57,111 @@ def test_translate_selects_specific_document(workspace, tmp_path):
     assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
 
 
+def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_path, monkeypatch):
+    from collections import Counter
+
+    from mats_stod import cli
+    from mats_stod.llm.factory import build_llm
+    from mats_stod.llm.fake import EchoLLM, FakeLLM
+    from mats_stod.segmentation.sentences import SentenceSplitter
+
+    def unexpected_split(*args, **kwargs):
+        pytest.fail("blank-line input must bypass sentence splitting")
+
+    monkeypatch.setattr(SentenceSplitter, "split", unexpected_split)
+    sections = ["Sender\nDepartment\nTown\n2026.11.23", "Recipient\nOffice\nTown", "Subject.",
+                "Body starts here. It continues.", "Signature\nTown"]
+    gaps = ["\n \t\n", "\n\n\n", "\n\n", "\n\n"]
+    source = "".join(section + gap for section, gap in zip(sections, [*gaps, ""], strict=True))
+    letter = tmp_path / "Letter (S).txt"
+    letter.write_bytes(source.replace("\n", "\r\n").encode("utf-8"))
+
+    echo = EchoLLM()
+
+    def respond(messages, params):
+        prompt = messages[-1].content
+        if "Discourse 1: Sender\n" in prompt and "Discourse 2: Subject.\n" in prompt:
+            return "yes"
+        return echo.complete(messages, **params).text
+
+    def scripted_llm(settings, **kwargs):
+        settings.llm.use_cache = False
+        return build_llm(settings, provider=FakeLLM(responder=respond), **kwargs)
+
+    monkeypatch.setattr(cli, "build_llm", scripted_llm)
+    for command in ("segment", "build-graph", "translate"):
+        run(command, "--input", str(letter), "--config", str(workspace),
+            "--source", "si", "--target", "ta", "--run-id", command)
+        run_dir = tmp_path / "runs" / command
+        trace = json.loads((run_dir / "workflow_trace.json").read_text())
+        invocation, = trace["invocations"]
+        assert invocation["input_file"] == str(letter.resolve())
+        assert invocation["segmentation_input_unit"] == "blank_line"
+        calls = Counter(call["purpose"] for call in trace["prompt_calls"])
+        assert calls["segmentation"] == 4
+        document = run_dir / "documents" / "Letter_S"
+        if command == "segment":
+            segments = json.loads((document / "segments.json").read_text())
+        else:
+            graph = json.loads((document / "graph.json").read_text())
+            segments = graph["segments"]
+            assert calls["edge_inference"] == 6
+            assert Counter(edge["type"] for edge in graph["edges"]) == {
+                "continuation": 4, "graft_dependency": 1,
+            }
+            assert (document / "graph.graphml").is_file()
+            assert "Letter_S_s0000 -->|graft_dependency| Letter_S_s0002" in (
+                document / "graph.mmd"
+            ).read_text()
+        assert [s["text"] for s in segments] == sections
+        assert all(source[s["char_start"]:s["char_end"]] == s["text"] for s in segments)
+
+    records = json.loads((document / "records.json").read_text())
+    assert records[2]["context_seg_ids"] == [segments[0]["seg_id"], segments[1]["seg_id"]]
+    assert calls["memory_extraction"] == 5
+    assert (document / "translation.txt").read_text() == source + "\n"
+    summary = json.loads((run_dir / "results.json").read_text())["input_summary"]
+    assert summary["source_only_documents"] == 1
+    assert summary["evaluated_documents"] == 0
+
+
+def test_standalone_input_validation_precedes_run_creation(workspace, tmp_path):
+    blank = tmp_path / "blank.txt"
+    blank.write_text("\n \t\n")
+    invalid = tmp_path / "invalid.txt"
+    invalid.write_bytes(b"\xff")
+    for command, path, options, message in [
+        ("segment", tmp_path / "missing.txt", [], "not a regular file"),
+        ("segment", blank, [], "source file is blank"),
+        ("build-graph", invalid, [], "invalid start byte"),
+        ("build-graph", blank, ["--portion", "dev"], "cannot combine with --portion"),
+        ("translate", blank, ["--data", "data/samples"], "cannot combine with --data"),
+    ]:
+        result = runner.invoke(app, [
+            command, "--config", str(workspace), "--input", str(path),
+            "--source", "si", "--target", "ta", *options,
+        ])
+        assert result.exit_code != 0
+        assert message in result.output
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize(("input_unit", "expected_segments"), [("auto", 1), ("sentence", 2)])
+def test_standalone_single_section_and_explicit_sentence_override(
+    workspace, tmp_path, input_unit, expected_segments,
+):
+    overlay = tmp_path / "unit.yaml"
+    overlay.write_text(f"segmentation: {{input_unit: {input_unit}}}\n")
+    letter = tmp_path / "letter.txt"
+    letter.write_text("One sentence. Another sentence.")
+    run("segment", "--input", str(letter), "--config", str(workspace),
+        "--experiment", str(overlay), "--run-id", "one-section")
+    directory = tmp_path / "runs" / "one-section" / "documents" / "letter"
+    stats = json.loads((directory / "segmentation_stats.json").read_text())
+    assert stats["n_input_units"] == stats["n_segments"] == expected_segments
+    assert stats["llm_calls"] == expected_segments - 1
+
+
 def test_specific_document_rejects_unknown_folder_and_wrong_split(workspace, tmp_path):
     (tmp_path / "splits.json").write_text(json.dumps({
         "dev": ["circular_01"], "test": ["notice_02"],

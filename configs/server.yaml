@@ -6,7 +6,7 @@
 run_name: server_model_smoke_test
 llm:
   provider: openai_compat
-  model: google/translategemma-12b-it
+  model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
   max_output_tokens: 4096
   # Avoid reusing cached results while checking a new deployment.
   use_cache: false
@@ -14,3 +14,4 @@ translation:
   condition: single_llm_document
 terminology:
   enabled: false
+  max_output_tokens: 4096

@@ -83,7 +83,7 @@ def run_condition(
                              condition=settings.translation.condition,
                              error_type=type(exc).__name__, error=str(exc))
                 raise
-            write_document_artifacts(cond_run, result)
+            write_document_artifacts(cond_run, result, llm.trace)
             documents.append(EvaluationDocument(pair.doc_id, result.output_text,
                                                 pair.reference_text, pair.source_text))
             flagged += int(result.stats.get("n_flagged_segments", 0))
@@ -95,6 +95,7 @@ def run_condition(
         llm=llm,
         source_lang=settings.langs.source_name,
         target_lang=settings.langs.target_name,
+        trace=llm.trace,
     )
     corpus = evaluation.corpus
     slice_ledger = CallLedger(calls=llm.ledger.calls[before:])

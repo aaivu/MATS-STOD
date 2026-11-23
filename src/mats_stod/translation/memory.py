@@ -102,60 +102,67 @@ class MemoryAgent:
         self.llm = llm
 
     def extract(self, segment: Segment, translation: TranslationRecord) -> MemoryRecord:
-        prompt = render(
-            self.settings.memory.prompt_version,
-            source_lang=self.settings.langs.source_name,
-            target_lang=self.settings.langs.target_name,
-            source=segment.text,
-            translation=translation.target_text,
-        )
-        tokens_in = tokens_out = 0
-        cached = True
-        failures: list[str] = []
-        for attempt in range(1 + self.settings.memory.retry_on_parse_failure):
-            body = prompt
-            if attempt:
-                body += f"\nValidation retry {attempt}: return all five fields as valid JSON."
-            check_request_capacity(body, self.settings.memory.max_output_tokens, self.settings)
-            response = self.llm.complete(
-                [Message("user", body)],
-                purpose="memory_extraction",
-                schema=MEMORY_SCHEMA,
-                max_output_tokens=self.settings.memory.max_output_tokens,
-                temperature=self.settings.llm.temperature,
-                thinking_budget=self.settings.memory.thinking_budget,
+        with self.llm.audit_stage(
+            "memory_extraction", doc_id=segment.doc_id, seg_id=segment.seg_id,
+        ) as audit:
+            prompt = render(
+                self.settings.memory.prompt_version,
+                source_lang=self.settings.langs.source_name,
+                target_lang=self.settings.langs.target_name,
+                source=segment.text,
+                translation=translation.target_text,
             )
-            tokens_in += response.tokens_in
-            tokens_out += response.tokens_out
-            cached = cached and response.cached
-            try:
-                memory = DiscourseMemory.model_validate(parse_json_response(response.text))
-            except (ParseError, ValidationError) as exc:
-                failures.append(str(exc))
-                self.llm.discard_invalid(
+            tokens_in = tokens_out = 0
+            cached = True
+            failures: list[str] = []
+            audit["parse_failures"] = failures
+            for attempt in range(1 + self.settings.memory.retry_on_parse_failure):
+                body = prompt
+                if attempt:
+                    body += f"\nValidation retry {attempt}: return all five fields as valid JSON."
+                check_request_capacity(body, self.settings.memory.max_output_tokens, self.settings)
+                response = self.llm.complete(
                     [Message("user", body)],
+                    purpose="memory_extraction",
+                    trace_context={"doc_id": segment.doc_id, "seg_id": segment.seg_id,
+                                   "prompt_version": self.settings.memory.prompt_version,
+                                   "attempt": attempt + 1},
                     schema=MEMORY_SCHEMA,
                     max_output_tokens=self.settings.memory.max_output_tokens,
                     temperature=self.settings.llm.temperature,
                     thinking_budget=self.settings.memory.thinking_budget,
                 )
-                continue
-            return MemoryRecord(
-                seg_id=segment.seg_id,
-                memory=memory,
-                model=self.llm.model,
-                prompt_version=self.settings.memory.prompt_version,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                cached=cached,
-                parse_failures=failures,
-                prompt=body,
+                tokens_in += response.tokens_in
+                tokens_out += response.tokens_out
+                cached = cached and response.cached
+                try:
+                    memory = DiscourseMemory.model_validate(parse_json_response(response.text))
+                except (ParseError, ValidationError) as exc:
+                    failures.append(str(exc))
+                    self.llm.discard_invalid(
+                        [Message("user", body)],
+                        schema=MEMORY_SCHEMA,
+                        max_output_tokens=self.settings.memory.max_output_tokens,
+                        temperature=self.settings.llm.temperature,
+                        thinking_budget=self.settings.memory.thinking_budget,
+                    )
+                    continue
+                return MemoryRecord(
+                    seg_id=segment.seg_id,
+                    memory=memory,
+                    model=self.llm.model,
+                    prompt_version=self.settings.memory.prompt_version,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    cached=cached,
+                    parse_failures=failures,
+                    prompt=body,
+                )
+            raise MemoryExtractionError(
+                f"Memory extraction failed for {segment.seg_id} after {len(failures)} attempts. "
+                "The saved translation can be resumed; no empty memory was substituted. "
+                f"Last validation error: {failures[-1]}"
             )
-        raise MemoryExtractionError(
-            f"Memory extraction failed for {segment.seg_id} after {len(failures)} attempts. "
-            "The saved translation can be resumed; no empty memory was substituted. "
-            f"Last validation error: {failures[-1]}"
-        )
 
 
 def merge_memories(

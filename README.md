@@ -167,6 +167,7 @@ Outputs land in `runs/<run_id>/`:
 | `config_used.yaml` | Configuration used for the run |
 | `documents/<doc_id>/translation.txt` | Translated text |
 | `log.jsonl` | Event log |
+| `workflow_trace.json` | Stage outcomes, exact rendered prompts and glossary usage |
 
 The four sample document pairs are synthetic and must not be reported as
 research results.
@@ -655,6 +656,38 @@ term candidates, approved pairs, unmatched candidates, local memories, merged
 context, conflicts, prompts, and provenance. Call reports distinguish terminology
 extraction, memory extraction, and translation.
 
+### Inspect prompts and glossary usage
+
+Open `runs/<run_id>/workflow_trace.json` after running `translate`, `compare`,
+`segment`, `build-graph`, or `eval`. For `compare`, the trace is at the run
+root and its artifact paths include the condition. Each `prompt_calls` entry
+contains the rendered messages and request settings for one logical attempt,
+including retry text, cache hits, dry-run misses, and provider errors. Join
+`stage_id` to `stages[].id` to see the surrounding step and its outcome.
+
+In a run that translated `circular_01` with the government glossary, follow
+the ministry entry `gov-002` through the trace.
+
+1. Find the document's `terminology_extraction` stage and filter `matches` by
+   `entry_id`. Each match has a source span relative to its segment and a
+   resolution method. Use `invocation_id`, `doc_id`, and `glossary_sha256` to
+   locate the corresponding file path and version in `glossaries`.
+2. Find the translation request with the same invocation, document, and
+   `seg_id`. Check `glossary_pairs_in_prompt` for `gov-002`. A pair can be
+   approved by lookup and absent from the rendered prompt when the template
+   omits the glossary block.
+3. Check `target_term_evidence` in that request's translation stage. The
+   `matched_target_forms` list shows which preferred terms or approved aliases
+   occur literally in the target segment after NFC normalization. An empty
+   list means the literal check found no approved form. Use the
+   `document_artifacts` stage to open the saved translation.
+
+The hidden SQLite journal preserves history across invocations. On resume,
+`checkpoint_reused` stages link to prior recorded stages when available.
+An abrupt process stop can leave a request at `started`. The next invocation
+exports that history alongside its own requests. The trace marks missing
+history for checkpoints created before auditing was introduced.
+
 **Migration:** use a fresh run ID; prior raw-context checkpoints are incompatible.
 See [CODEBASE_GUIDE.md](CODEBASE_GUIDE.md) for the code map and
 [README_WINDOWS.md](README_WINDOWS.md) for PowerShell examples.
@@ -674,19 +707,38 @@ prior raw overlay also changes segmentation limits and parent pruning.
 
 ## Segmentation
 
-`GraftDiscourseSegmenter` reproduces GRAFT's discourse agent, the only
-segmenter this project runs for now. A discourse
-starts at one sentence and grows greedily, asking the model once per candidate
-next sentence whether it belongs. Cost is one call per boundary considered,
-linear in sentences.
+`GraftDiscourseSegmenter` starts a discourse with one candidate unit and grows
+it greedily, asking the model once per next candidate whether it belongs. Cost
+is one call per boundary considered, linear in candidate units.
 
-The model only ever answers yes or no. Segments are assembled from sentence
+The model only ever answers yes or no. Segments are assembled from contiguous
 spans computed from the source string, so the model cannot rewrite the
 document and the invariants hold without trusting it.
 
 The sentence splitter handles Sinhala and Tamil punctuation and does not split
 on abbreviations (`කි.මී.`, `எ.கா.`), decimals (`115.5`), or clause numbering
 (`3.1`).
+
+For a standalone letter, pass the source file directly to any of the three
+commands. The default `segmentation.input_unit: auto` uses one candidate per
+blank-line-delimited section for `--input` and sentence candidates for
+datasets. Set `segmentation.input_unit` to `blank_line` or `sentence` in a
+config to select either explicitly.
+
+```bash
+letter='/path/to/Letters (S)_1300_aligned.txt'
+uv run mats-stod segment --input "$letter" --source si --target ta
+uv run mats-stod build-graph --input "$letter" --source si --target ta
+uv run mats-stod translate --input "$letter" --source si --target ta
+```
+
+The discourse agent can merge adjacent sections using its usual yes/no
+decisions. The example uses the default `graft_baseline` translation condition,
+which uses the dependencies between the resulting discourses. Single line
+breaks within a section stay in the source span, and
+the translation is assembled with the original separators between discourses.
+The standalone file is source-only, so reference-based scores require a
+separate evaluation with a reference.
 
 ## Gold annotation
 

@@ -9,6 +9,7 @@ reference when it exists.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,20 @@ class TranslationDiscovery:
     valid_count: int
     pairs: list[DocPair]
     skipped: list[SkippedDocument] = field(default_factory=list)
+
+
+def load_source_file(path: Path, source_lang: str, target_lang: str) -> DocPair:
+    """Load a standalone text file as one source-only document."""
+    if not path.is_file():
+        raise ValueError(f"source file is missing or is not a regular file: {path}")
+    source_text = read_text(path)
+    if not source_text.strip():
+        raise ValueError(f"source file is blank: {path}")
+    doc_id = re.sub(r"[^\w-]+", "_", path.stem).strip("_") or "document"
+    return DocPair(
+        doc_id=doc_id, source_lang=source_lang, target_lang=target_lang,
+        source_text=source_text, reference_text=None, source_path=path.resolve(),
+    )
 
 
 def _read_meta(pair_dir: Path) -> dict[str, Any]:

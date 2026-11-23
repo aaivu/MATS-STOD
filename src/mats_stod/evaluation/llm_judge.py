@@ -84,46 +84,48 @@ def judge_document(
     target_lang: str,
 ) -> JudgeAssessment:
     """Score one source/hypothesis pair; a reference, when present, is advisory."""
-    if document.source is None:
-        raise ValueError(f"missing source text for {document.doc_id!r}")
-    prompt = render(
-        settings.llm_judge_prompt_version,
-        source_lang=source_lang,
-        target_lang=target_lang,
-        source_seg=document.source,
-        reference_seg=document.reference or "",
-        target_seg=document.hypothesis,
-        source=document.source,
-        hypothesis=document.hypothesis,
-        reference=document.reference,
-    )
-    low, high = score_range(settings.llm_judge_prompt_version)
-    response = llm.complete(
-        [Message("user", prompt)],
-        schema=_response_schema(settings.llm_judge_prompt_version),
-        purpose="llm_judge",
-        temperature=settings.llm_judge_temperature,
-        max_output_tokens=settings.llm_judge_max_output_tokens,
-        thinking_budget=0,
-    )
-    parsed = JudgeResponse.model_validate(parse_json_response(response.text))
-    if (
-        not math.isfinite(parsed.score)
-        or not low <= parsed.score <= high
-        or (
-            settings.llm_judge_prompt_version not in GEMBA_PROMPTS
-            and not isinstance(parsed.score, int)
+    with llm.audit_stage("llm_judge", doc_id=document.doc_id) as audit:
+        if document.source is None:
+            raise ValueError(f"missing source text for {document.doc_id!r}")
+        prompt = render(
+            settings.llm_judge_prompt_version,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            source_seg=document.source,
+            reference_seg=document.reference or "",
+            target_seg=document.hypothesis,
+            source=document.source,
+            hypothesis=document.hypothesis,
+            reference=document.reference,
         )
-        or (settings.llm_judge_prompt_version not in GEMBA_PROMPTS and not parsed.rationale)
-    ):
-        raise ValueError(
-            f"judge score must be "
-            f"{'a number' if settings.llm_judge_prompt_version in GEMBA_PROMPTS else 'an integer'} "
-            f"from {low} to {high}"
+        low, high = score_range(settings.llm_judge_prompt_version)
+        response = llm.complete(
+            [Message("user", prompt)],
+            schema=_response_schema(settings.llm_judge_prompt_version),
+            purpose="llm_judge",
+            trace_context={"doc_id": document.doc_id,
+                           "prompt_version": settings.llm_judge_prompt_version, "attempt": 1},
+            temperature=settings.llm_judge_temperature,
+            max_output_tokens=settings.llm_judge_max_output_tokens,
+            thinking_budget=0,
         )
-    return JudgeAssessment(
-        score=parsed.score,
-        rationale=parsed.rationale,
-        model=response.model or llm.model,
-        prompt_version=settings.llm_judge_prompt_version,
-    )
+        parsed = JudgeResponse.model_validate(parse_json_response(response.text))
+        if (
+            not math.isfinite(parsed.score)
+            or not low <= parsed.score <= high
+            or (
+                settings.llm_judge_prompt_version not in GEMBA_PROMPTS
+                and not isinstance(parsed.score, int)
+            )
+            or (settings.llm_judge_prompt_version not in GEMBA_PROMPTS and not parsed.rationale)
+        ):
+            score_type = ("a number" if settings.llm_judge_prompt_version in GEMBA_PROMPTS
+                          else "an integer")
+            raise ValueError(f"judge score must be {score_type} from {low} to {high}")
+        audit.update(score=parsed.score)
+        return JudgeAssessment(
+            score=parsed.score,
+            rationale=parsed.rationale,
+            model=response.model or llm.model,
+            prompt_version=settings.llm_judge_prompt_version,
+        )

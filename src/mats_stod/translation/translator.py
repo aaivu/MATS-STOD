@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import time
+import unicodedata
+from typing import Any
 
 from ..config import Settings
 from ..io.text import estimate_tokens
@@ -17,6 +19,7 @@ from ..llm.base import LLMError, Message, ParseError, parse_json_response
 from ..llm.client import CachedLLM
 from ..prompts.registry import render
 from ..schemas import Segment, TranslationRecord
+from ..terminology.glossary import GlossaryStore
 from ..terminology.models import TerminologyRecord
 from . import protect
 from .context import ContextBlock
@@ -35,9 +38,12 @@ TRANSLATION_SCHEMA = {
 class Translator:
     """Translates one segment at a time under a given context."""
 
-    def __init__(self, settings: Settings, llm: CachedLLM) -> None:
+    def __init__(
+        self, settings: Settings, llm: CachedLLM, glossary: GlossaryStore | None = None,
+    ) -> None:
         self.settings = settings
         self.llm = llm
+        self.glossary = glossary
 
     def build_prompt(
         self,
@@ -74,15 +80,45 @@ class Translator:
         # model asked to translate and return JSON has no reason to keep them
         # in place. Masking them as an opaque token round-trips them intact
         # instead of relying on the model's judgement.
-        prompt = self.build_prompt(mask_linebreaks(segment.text), context, terminology)
-        started = time.perf_counter()
-        text, tokens_in, tokens_out, cached, parse_flags = self._call_with_retry(prompt)
-        elapsed = time.perf_counter() - started
-        text = unmask_linebreaks(text)
+        source = mask_linebreaks(segment.text)
+        approved_pairs = terminology.prompt_payload() if terminology is not None else []
+        with self.llm.audit_stage(
+            "translation", doc_id=segment.doc_id, seg_id=segment.seg_id,
+            context_seg_ids=list(context.seg_ids),
+        ) as audit:
+            prompt = self.build_prompt(source, context, terminology)
+            call_context: dict[str, Any] = {
+                "doc_id": segment.doc_id, "seg_id": segment.seg_id,
+                "prompt_version": self.settings.translation.prompt_version,
+            }
+            if self.llm.trace is not None:
+                included_pairs = []
+                if approved_pairs:
+                    block = json.dumps(approved_pairs, ensure_ascii=False, sort_keys=True)
+                    if block in prompt and prompt.count(block) > self.build_prompt(
+                        source, context,
+                    ).count(block):
+                        included_pairs = approved_pairs
+                call_context["glossary_pairs_in_prompt"] = included_pairs
+                audit.update(approved_glossary_pairs=approved_pairs,
+                             glossary_pairs_in_prompt=included_pairs)
+                if terminology is not None:
+                    call_context["glossary_sha256"] = terminology.glossary_hash
+                    audit["glossary_sha256"] = terminology.glossary_hash
+            started = time.perf_counter()
+            text, tokens_in, tokens_out, cached, parse_flags = self._call_with_retry(
+                prompt, call_context,
+            )
+            elapsed = time.perf_counter() - started
+            text = unmask_linebreaks(text)
 
-        flags = list(parse_flags)
-        report = protect.check(segment.text, text, self.settings.translation.protect)
-        flags.extend(report.flags)
+            flags = list(parse_flags)
+            report = protect.check(segment.text, text, self.settings.translation.protect)
+            flags.extend(report.flags)
+            if self.llm.trace is not None:
+                audit.update(flags=flags, target_term_evidence=self._target_term_evidence(
+                    approved_pairs, text,
+                ))
 
         return TranslationRecord(
             seg_id=segment.seg_id,
@@ -109,14 +145,35 @@ class Translator:
                     if terminology is not None
                     else []
                 ),
-                "terminology_pairs": (
-                    terminology.prompt_payload() if terminology is not None else []
-                ),
+                "terminology_pairs": approved_pairs,
                 "prompt": prompt,
             },
         )
 
-    def _call_with_retry(self, prompt: str) -> tuple[str, int, int, bool, list[str]]:
+    def _target_term_evidence(
+        self, approved_pairs: list[dict[str, str]], target_text: str,
+    ) -> list[dict[str, Any]]:
+        normalized = unicodedata.normalize("NFC", target_text)
+        evidence: list[dict[str, Any]] = []
+        for pair in approved_pairs:
+            entry = self.glossary.entries_by_id.get(pair["entry_id"]) if self.glossary else None
+            aliases = entry.terms[self.settings.langs.target].aliases if entry else []
+            forms = [(pair["target_preferred"], "preferred"), *(
+                (alias, "alias") for alias in aliases
+            )]
+            matched = [
+                {"form": form, "kind": kind}
+                for form, kind in forms if unicodedata.normalize("NFC", form) in normalized
+            ]
+            evidence.append({
+                "entry_id": pair["entry_id"], "source": pair["source"],
+                "target_preferred": pair["target_preferred"], "matched_target_forms": matched,
+            })
+        return evidence
+
+    def _call_with_retry(
+        self, prompt: str, call_context: dict[str, Any],
+    ) -> tuple[str, int, int, bool, list[str]]:
         """Call the model, retrying once on a parse failure.
 
         The retry appends a reminder rather than resending the same prompt,
@@ -155,6 +212,7 @@ class Translator:
                 [Message("user", body)],
                 schema=TRANSLATION_SCHEMA,
                 purpose="translation",
+                trace_context={**call_context, "attempt": attempt + 1},
                 max_output_tokens=self.settings.llm.max_output_tokens,
                 temperature=self.settings.llm.temperature,
             )

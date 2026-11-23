@@ -94,7 +94,7 @@ class GraftPairwiseEdgeInferrer(EdgeInferrer):
 
         calls = cache_hits = unparsed = yes_count = 0
         for i, j in pairs:
-            decision, was_cached, ok = self._ask(ordered[i].text, ordered[j].text)
+            decision, was_cached, ok = self._ask(ordered[i], ordered[j])
             calls += 1
             cache_hits += int(was_cached)
             if not ok:
@@ -154,7 +154,7 @@ class GraftPairwiseEdgeInferrer(EdgeInferrer):
                 "  and must be reported as one."
             )
 
-    def _ask(self, first: str, second: str) -> tuple[bool, bool, bool]:
+    def _ask(self, first: Segment, second: Segment) -> tuple[bool, bool, bool]:
         """Ask whether the second discourse depends on the first.
 
         Returns (decision, cached, parsed_ok).
@@ -163,12 +163,15 @@ class GraftPairwiseEdgeInferrer(EdgeInferrer):
             self.graph_settings.prompt_version,
             source_lang=self.settings.langs.source_name,
             target_lang=self.settings.langs.target_name,
-            discourse_1=first,
-            discourse_2=second,
+            discourse_1=first.text,
+            discourse_2=second.text,
         )
         response = self.llm.complete(
             [Message("user", prompt)],
             purpose="edge_inference",
+            trace_context={"doc_id": first.doc_id, "attempt": 1,
+                           "prompt_version": self.graph_settings.prompt_version,
+                           "src_seg_id": first.seg_id, "dst_seg_id": second.seg_id},
             max_output_tokens=self.graph_settings.decision_max_tokens,
             thinking_budget=self.graph_settings.decision_thinking_budget,
             temperature=0.0,
