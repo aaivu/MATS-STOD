@@ -1,0 +1,8 @@
+run_name: fixed_context_3_sentences_e1
+translation:
+  condition: fixed_context_e1
+  context_before: 1
+  context_after: 1
+terminology:
+  enabled: true
+  method: python_scan

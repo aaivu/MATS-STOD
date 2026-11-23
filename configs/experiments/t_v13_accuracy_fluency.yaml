@@ -1,0 +1,5 @@
+# v12 plus only the supplied official-Tamil accuracy and fluency block.
+# Existing examples overlap evaluated letters; development comparison.
+run_name: single_llm_document_v13_accuracy_fluency
+translation:
+  prompt_version: translate/v13_accuracy_fluency

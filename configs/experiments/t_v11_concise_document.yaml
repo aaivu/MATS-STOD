@@ -1,0 +1,5 @@
+# User-supplied Sinhala-to-Tamil whole-document prompt.
+# Examples overlap evaluated letters; development comparison only.
+run_name: single_llm_document_v11_concise_document
+translation:
+  prompt_version: translate/v11_concise_document

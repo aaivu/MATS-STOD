@@ -1,0 +1,4 @@
+# v9 plus exactly one script-verification instruction; no new examples.
+run_name: single_llm_document_v12_script_verification
+translation:
+  prompt_version: translate/v12_script_verification

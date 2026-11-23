@@ -7,10 +7,17 @@ an API key alone does not identify the protocol, address, or model.
 You need your SSH login command, the API URL **as seen on the server**, the exact
 served model ID, and the API key. Keep the key in the local, gitignored `.env`.
 
-The FYP chat "GPU Model Deployment Setup" contains a successful request to
-`http://127.0.0.1:8000/v1/chat/completions` with `google/gemma-3-4b-it`.
-The current starter config uses `google/translategemma-12b-it`, matching your later
-deployment. Your SSH login is `ssh username@10.10.10.10` (substitute your real username).
+The university endpoint reported the served model ID
+`google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0` on 19 October 2026.
+`configs/server.yaml` selects this model for both translation and model-based
+terminology detection, followed by deterministic glossary lookup (`hybrid`).
+It uses whole-document translation without graph or memory calls.
+The server overlay requests disabled thinking with llama.cpp's
+`chat_template_kwargs.enable_thinking=false` and `reasoning_effort=none`.
+These request options are saved in each run and included in cache identity.
+Whole-document terminology extraction allows 4,096 output tokens and translation
+allows 8,192. No segmentation or edge inference is performed in this mode.
+Your SSH login is `ssh username@10.10.10.10` (substitute your real username).
 
 ## 1. Install the optional client
 
@@ -65,7 +72,7 @@ The URL is an example for the tunnel above. Preserve the API path you were given
 do not append `/chat/completions`, because the client adds it. Shell exports
 override `.env` values. The CLI automatically loads `.env` from the project root.
 
-In `configs/server.yaml`, confirm `google/translategemma-12b-it` is still the exact
+In `configs/server.yaml`, confirm `google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0` is still the exact
 model ID supplied by the server. If the server supports listing models, you can
 retrieve their IDs without generating text:
 
@@ -104,7 +111,7 @@ uv run --extra openai mats-stod check-llm --config configs/server.yaml --send
 The first command checks configuration and creates the client without contacting
 the server. The second automatically chooses a diagnostic based on the model ID:
 
-- General chat models: asks for `ok` via `/v1/chat/completions` (eight-token cap).
+- General chat models: asks for `ok` via `/v1/chat/completions` (256-token cap).
 - TranslateGemma: translates `Please submit your application.` from English to
   Tamil via `/v1/completions` (128-token cap). It renders a text-only translation
   prompt with Gemma turn delimiters locally, bypassing the server's chat template.
@@ -115,6 +122,8 @@ The diagnostic prompt follows [Ollama's TranslateGemma prompt guide](https://oll
 The server must support raw completions and accept the rendered special tokens.
 This is a connection/generation check; inspect the output to assess translation quality.
 An empty reply or an output cut off by the token cap is reported as a failure.
+Use `--max-output-tokens 1024` if the server needs more output tokens before
+returning a final answer. This changes only the probe limit, not translation limits.
 
 For a served alias without `translategemma` in its name, explicitly select the probe:
 
@@ -133,22 +142,36 @@ uv run --extra openai mats-stod check-llm --config configs/server.yaml \
 This does not establish official language support or research-quality translation.
 The default English-to-Tamil check is separate from the pipeline's configured language pair.
 
-**TranslateGemma is not yet a pipeline backend.** This diagnostic does not adapt
+**If you switch back to TranslateGemma, it is not yet a pipeline backend.** Its diagnostic does not adapt
 system prompts, extraction, JSON schemas, terminology or graph calls. Its success
 does not make the following `translate` command compatible with TranslateGemma.
-Use the sample below only after selecting a general instruction model in the config:
+The current Gemma instruction model uses the standard chat endpoint. Before
+translation, place your validated glossary at
+`data/glossaries/imported.si-ta.json`, or set `terminology.glossary_path` to its
+actual location. The synthetic demo glossary is not a research glossary.
+The same configured model performs terminology detection and translation.
+Run one document with:
 
 ```bash
-uv run --extra openai mats-stod translate \
-  --config configs/server.yaml \
-  --data data/samples --portion all --max-docs 1 \
-  --source si --target ta --skip-evaluation
+uv run --no-sync mats-stod translate \
+  --experiment configs/server.yaml \
+  --data data/parallel --doc-id Letter_0_07 --portion all \
+  --source si --target ta
 ```
 
-Results go into `runs/`. This starter config translates a whole document without
-graph, memory, or glossary calls and disables the LLM cache for connection testing.
-Once that works, apply your desired experiment overlay with `--experiment`.
-Check the resulting configuration with `show-config --config configs/server.yaml
+Results go into `runs/`. The server config enables glossary-assisted terminology
+detection and disables the LLM cache for connection testing. `--experiment`
+preserves the project's other default settings. BLEU, chrF++ and XCOMET-lite
+run automatically after translation and are saved in the same run's `report.md`
+and `results.json`. The translation is under `documents/<doc_id>/translation.txt`.
+Use a fresh `--run-id` for each new experiment, or omit it for an automatic ID.
+Use `--skip-evaluation` only for a translation-only diagnostic.
+Keep the `comet` extra installed alongside `openai` and `gemini` when syncing
+dependencies; `uv run --no-sync` uses the existing environment without removing them.
+For the full GRAFT workflow, add `--experiment
+configs/experiments/terminology_e3_hybrid.yaml` after the server overlay. This
+also uses the university model for segmentation, graph and memory calls.
+Check the resulting configuration with `show-config --experiment configs/server.yaml
 --experiment PATH_TO_EXPERIMENT` before running a research condition.
 
 ## Troubleshooting

@@ -1,0 +1,174 @@
+{
+  "method": "Flags alphabetic word tokens containing non-Tamil letters, exempting exact source Latin tokens. Requires manual review for legitimate names and abbreviations; zero flags does not establish semantic accuracy or detect foreign vocabulary in Tamil script.",
+  "runs": [
+    {
+      "run": "runs/university-gemma-letters10-12-13-whole-doc-v13",
+      "documents": [
+        {
+          "doc_id": "Letter_1_10",
+          "unexpected_script_candidates": [
+            {
+              "token": "scienze",
+              "offset": 689,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        },
+        {
+          "doc_id": "Letter_1_12",
+          "unexpected_script_candidates": [
+            {
+              "token": "waarbij",
+              "offset": 442,
+              "scripts": [
+                "LATIN"
+              ]
+            },
+            {
+              "token": "தılması",
+              "offset": 648,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": []
+        },
+        {
+          "doc_id": "Letter_1_13",
+          "unexpected_script_candidates": [
+            {
+              "token": "நend",
+              "offset": 996,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run": "runs/university-gemma-letters10-12-13-whole-doc-v12",
+      "documents": [
+        {
+          "doc_id": "Letter_1_10",
+          "unexpected_script_candidates": [
+            {
+              "token": "scienze",
+              "offset": 684,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        },
+        {
+          "doc_id": "Letter_1_12",
+          "unexpected_script_candidates": [
+            {
+              "token": "தprev",
+              "offset": 628,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": []
+        },
+        {
+          "doc_id": "Letter_1_13",
+          "unexpected_script_candidates": [
+            {
+              "token": "சலErrorInfo",
+              "offset": 149,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "run": "runs/university-gemma-letters10-12-13-whole-doc-v8",
+      "documents": [
+        {
+          "doc_id": "Letter_1_10",
+          "unexpected_script_candidates": [
+            {
+              "token": "scienze",
+              "offset": 677,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        },
+        {
+          "doc_id": "Letter_1_12",
+          "unexpected_script_candidates": [
+            {
+              "token": "தprev",
+              "offset": 639,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": []
+        },
+        {
+          "doc_id": "Letter_1_13",
+          "unexpected_script_candidates": [
+            {
+              "token": "Letterhead",
+              "offset": 177,
+              "scripts": [
+                "LATIN"
+              ]
+            }
+          ],
+          "manual_exemptions": [
+            {
+              "token": "ED",
+              "reason": "Reference-code rendering of source ඊඩී/; excluded from prose contamination counts."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1526 @@
+{
+  "experiments": [
+    {
+      "direction": "si-ta",
+      "window": 3,
+      "e1": false,
+      "scores": {
+        "chrf": 67.2226,
+        "bleu": 19.5638,
+        "xcomet": 0.7237
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-3-all-si-ta",
+      "results_file": "runs/fixed-context-3-all-si-ta/results.json",
+      "results_sha256": "bf2ee2ef9cf8974112b6ddc1f2f9bd5922919dcdf43b45ac31e3310d0ac4aba4",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 3,
+      "e1": true,
+      "scores": {
+        "chrf": 64.9255,
+        "bleu": 17.3028,
+        "xcomet": 0.6799
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-3-e1-all-si-ta",
+      "results_file": "runs/fixed-context-3-e1-all-si-ta/results.json",
+      "results_sha256": "076f7f84d6949720fc54cf0bee70494c3c7c842d3b4cbcc8b26258de77cac9a2",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 5,
+      "e1": false,
+      "scores": {
+        "chrf": 67.2045,
+        "bleu": 19.8565,
+        "xcomet": 0.719
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-all-si-ta",
+      "results_file": "runs/fixed-context-all-si-ta/results.json",
+      "results_sha256": "87fa7afc31b616cfbe90c6bef54edf8d576117c87ce1e6ba6da5b9c068c32f6b",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 5,
+      "e1": true,
+      "scores": {
+        "chrf": 65.1509,
+        "bleu": 18.1616,
+        "xcomet": 0.6818
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-5-e1-all-si-ta",
+      "results_file": "runs/fixed-context-5-e1-all-si-ta/results.json",
+      "results_sha256": "00a5da1314d7a2cff370e6481de4993a1141e3aa042c01bb52e2ee658a02f7f3",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 7,
+      "e1": false,
+      "scores": {
+        "chrf": 66.7221,
+        "bleu": 17.8602,
+        "xcomet": 0.7201
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-7-all-si-ta",
+      "results_file": "runs/fixed-context-7-all-si-ta/results.json",
+      "results_sha256": "4a9fc7dfda10b189db72f96720b07de14c2ab84321f655be681dccd19a104b79",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 7,
+      "e1": true,
+      "scores": {
+        "chrf": 64.2246,
+        "bleu": 15.3111,
+        "xcomet": 0.6796
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-7-e1-all-si-ta",
+      "results_file": "runs/fixed-context-7-e1-all-si-ta/results.json",
+      "results_sha256": "eb63ff1cb0a431856a0284732f4ce4dcb5aa338505ab0397fea8c492699e6119",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4",
+          "reference": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70"
+        },
+        "Letter_1_08": {
+          "source": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3",
+          "reference": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae"
+        },
+        "Letter_1_09": {
+          "source": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392",
+          "reference": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b"
+        },
+        "Letter_1_10": {
+          "source": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959",
+          "reference": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184"
+        },
+        "Letter_1_11": {
+          "source": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1",
+          "reference": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366"
+        },
+        "Letter_1_12": {
+          "source": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e",
+          "reference": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02"
+        },
+        "Letter_1_13": {
+          "source": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22",
+          "reference": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c"
+        },
+        "Letter_1_14": {
+          "source": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f",
+          "reference": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae"
+        },
+        "Letter_1_15": {
+          "source": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727",
+          "reference": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77"
+        },
+        "Letter_1_16": {
+          "source": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8",
+          "reference": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "si",
+          "target": "ta"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 3,
+      "e1": false,
+      "scores": {
+        "chrf": 70.4108,
+        "bleu": 32.5172,
+        "xcomet": 0.6572
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-3-all-ta-si",
+      "results_file": "runs/fixed-context-3-all-ta-si/results.json",
+      "results_sha256": "0197a3d3e99712133c8c771fb0599dca7dc7a45b4ae0a930337a3fd4c3b1ce96",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 3,
+      "e1": true,
+      "scores": {
+        "chrf": 67.1659,
+        "bleu": 28.0958,
+        "xcomet": 0.6489
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-3-e1-all-ta-si",
+      "results_file": "runs/fixed-context-3-e1-all-ta-si/results.json",
+      "results_sha256": "ba941c80e83bb7ed732ad85db65724e5f5289574e5f039c9af66cff5091ceabc",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 5,
+      "e1": false,
+      "scores": {
+        "chrf": 71.0851,
+        "bleu": 34.1108,
+        "xcomet": 0.669
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-all-ta-si",
+      "results_file": "runs/fixed-context-all-ta-si/results.json",
+      "results_sha256": "e4f11cebf50554a2f43808b5cabcc1e4b85860653190936ea07c719b83eecbc7",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 5,
+      "e1": true,
+      "scores": {
+        "chrf": 66.7165,
+        "bleu": 28.6174,
+        "xcomet": 0.6565
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-5-e1-all-ta-si",
+      "results_file": "runs/fixed-context-5-e1-all-ta-si/results.json",
+      "results_sha256": "2f806c361e5af2e3de26631a2359abd5e80d32a0c6e6bc4e7c58243171117244",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 7,
+      "e1": false,
+      "scores": {
+        "chrf": 70.9938,
+        "bleu": 33.1217,
+        "xcomet": 0.6632
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-7-all-ta-si",
+      "results_file": "runs/fixed-context-7-all-ta-si/results.json",
+      "results_sha256": "ef6a50bfca3d8356f3ec168a35eda48b0171fb5f893917857c7749fa27c7e302",
+      "glossary_hash": null,
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 7,
+      "e1": true,
+      "scores": {
+        "chrf": 66.0399,
+        "bleu": 25.6622,
+        "xcomet": 0.6502
+      },
+      "documents": 10,
+      "model": "gemini-2.5-flash",
+      "prompt": "translate/v1",
+      "sentence_count": 169,
+      "run_id": "fixed-context-7-e1-all-ta-si",
+      "results_file": "runs/fixed-context-7-e1-all-ta-si/results.json",
+      "results_sha256": "ab73e9a98112c04485a44a391aa37b5a4464c3f18792f8245b0212e068557549",
+      "glossary_hash": "75ed0337a08177f42f8f0e682f5744073fadc5301c031783dccc8a940630d3df",
+      "evaluation_inputs": {
+        "Letter_0_07": {
+          "source": "4a5bc766a6fff8d3fd7937940dd041de65c41b35b842b0387b6c7771f1b97f70",
+          "reference": "39fa28f389ec1c181cb86b947e8bb5b34047522d045bb68c1df8db6f19b48ce4"
+        },
+        "Letter_1_08": {
+          "source": "e48a383b0f4c4ca4c55a895bbddae285e1c4e02aab077cd6bae2989e1a694aae",
+          "reference": "a5960e8706fa35e7f1bb127ca7db2ff437c56d028020dcde5450b9b822bb94e3"
+        },
+        "Letter_1_09": {
+          "source": "5c62c7877804e9aab3c5c6acebb7d5799968b40dd85867386ed9fee6648e7d1b",
+          "reference": "a06dcf85e8410f83459d62bd79303fe6c17ded8e9b468dd46fab0217757b2392"
+        },
+        "Letter_1_10": {
+          "source": "266bbc879f29bcd781e3b19627eeb07fb48b429c852f303ca2fc29165480b184",
+          "reference": "f80ae8c5827060862604f23a8ecae15ac7dd9a2e71478c9d425f77a9c0511959"
+        },
+        "Letter_1_11": {
+          "source": "b10295bd5311b8248070e0349d3b2118321c771a7a73ee9ed84b359cfa45f366",
+          "reference": "58c5370cd77e5046b0572f38d246a0b8bfc57b6a4aac32cdb21c06119b91a0f1"
+        },
+        "Letter_1_12": {
+          "source": "b5c4519f387e3bc068002f99c45f14c5a13bbc9ba285c4661a8d84f473d35c02",
+          "reference": "407ca22d169c5ad8cd6bd1abc971db5e757c02e960ba015e2972db5f077d0d7e"
+        },
+        "Letter_1_13": {
+          "source": "cb0b2b8843dfa8e6c5be655f5cb4d4a9d97a4ae2c6825997d790b3edb8b7271c",
+          "reference": "4f096d1bdac79e259afa03863aa1b17019c0fea24c636384577f1e277dcb6b22"
+        },
+        "Letter_1_14": {
+          "source": "932bfe430229c51d24fe26285c0d2f5b4aa9049d2b36318cfa2d5e7643b76bae",
+          "reference": "4addb8efa7ee6068176ad0248db5a4a843d8c805f4402a82d4240f8c98da8d4f"
+        },
+        "Letter_1_15": {
+          "source": "29af5938caee069e9ead1d9e874c2b21dff9138ddc7ebbf3e26b069043b54f77",
+          "reference": "1d4ad33db5c5b968e690c36c0fe327713c8002ebed8c8f7fec8ce428a13a6727"
+        },
+        "Letter_1_16": {
+          "source": "f30e4205e5b4b2ace0b3f95a764cdf4b5d53ccc0d7b62171b7718fbb1648adf5",
+          "reference": "5a5863d898291886e558e4b5e306a7c6cb1cc1a41f757db894062a8ac48397d8"
+        }
+      },
+      "comparison_settings": {
+        "llm": {
+          "backend": "vertex",
+          "cache_path": ".cache/llm_cache.sqlite",
+          "location": "us-central1",
+          "max_output_tokens": 4096,
+          "max_retries": 3,
+          "model": "gemini-2.5-flash",
+          "project": null,
+          "provider": "gemini",
+          "temperature": 0.0,
+          "thinking_budget": null,
+          "timeout_s": 120.0,
+          "top_p": null,
+          "use_cache": true
+        },
+        "langs": {
+          "names": {
+            "en": "English",
+            "si": "Sinhala",
+            "ta": "Tamil"
+          },
+          "source": "ta",
+          "target": "si"
+        },
+        "evaluation": {
+          "bleu_enabled": true,
+          "bleu_tokenize": "none",
+          "bootstrap_resamples": 1000,
+          "bootstrap_seed": 12345,
+          "chrf_beta": 2,
+          "chrf_char_order": 6,
+          "chrf_enabled": true,
+          "chrf_word_order": 2,
+          "comet_batch_size": 8,
+          "comet_enabled": false,
+          "comet_gpus": 0,
+          "comet_model": "Unbabel/wmt22-comet-da",
+          "primary_metric": "chrf++",
+          "xcomet_batch_size": 8,
+          "xcomet_enabled": true,
+          "xcomet_gpus": 0,
+          "xcomet_lite_repo": "vendor/xCOMET-lite",
+          "xcomet_model": "myyycroft/XCOMET-lite"
+        },
+        "translation": {
+          "chars_per_token_estimate": 2.5,
+          "context_token_budget": 2000,
+          "dag_context_depth": 2,
+          "domain_note": "Official government document. Formal register. Preserve numbers, dates and reference codes exactly.",
+          "prompt_version": "translate/v1",
+          "protect": {
+            "check_digits": true,
+            "enabled": true,
+            "patterns": [
+              "\\d[\\d,./-]*",
+              "[A-Z]{2,}(?:/[A-Z0-9]+)+"
+            ]
+          },
+          "retry_on_parse_failure": 1
+        }
+      }
+    }
+  ],
+  "e1_differences": [
+    {
+      "direction": "si-ta",
+      "window": 3,
+      "delta": {
+        "chrf": -2.2971,
+        "bleu": -2.261,
+        "xcomet": -0.0438
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 5,
+      "delta": {
+        "chrf": -2.0536,
+        "bleu": -1.6949,
+        "xcomet": -0.0372
+      }
+    },
+    {
+      "direction": "si-ta",
+      "window": 7,
+      "delta": {
+        "chrf": -2.4975,
+        "bleu": -2.5491,
+        "xcomet": -0.0405
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 3,
+      "delta": {
+        "chrf": -3.2449,
+        "bleu": -4.4214,
+        "xcomet": -0.0083
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 5,
+      "delta": {
+        "chrf": -4.3686,
+        "bleu": -5.4934,
+        "xcomet": -0.0125
+      }
+    },
+    {
+      "direction": "ta-si",
+      "window": 7,
+      "delta": {
+        "chrf": -4.9539,
+        "bleu": -7.4595,
+        "xcomet": -0.013
+      }
+    }
+  ],
+  "source": "Saved corpus scores; no translation or evaluation rerun",
+  "ignored_inactive_setting": "translation.request_token_limit: single_llm_document only; absent from earlier fixed-context YAML schema"
+}

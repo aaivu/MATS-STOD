@@ -57,6 +57,8 @@ class LLMSettings(BaseModel):
     #: max_output_tokens. None leaves the model's default; 0 disables it.
     #: Call sites may override per call.
     thinking_budget: int | None = None
+    #: Server-specific OpenAI-compatible request options, recorded with the run.
+    extra_body: dict[str, Any] = Field(default_factory=dict)
     cache_path: str = ".cache/llm_cache.sqlite"
     use_cache: bool = True
     # Vertex specifics; values normally come from the environment, these are
@@ -166,8 +168,11 @@ class ProtectSettings(BaseModel):
 
 class TranslationSettings(BaseModel):
     condition: Literal[
-        "graft_baseline", "dag_raw_context", "single_llm_document"
+        "graft_baseline", "dag_raw_context", "single_llm_document",
+        "fixed_context_translation_only", "fixed_context_e1"
     ] = "graft_baseline"
+    context_before: Literal[1, 2, 3] = 2
+    context_after: Literal[1, 2, 3] = 2
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
     #: Rough characters-per-token for Sinhala/Tamil used only for budgeting

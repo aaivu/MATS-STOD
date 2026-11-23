@@ -1,0 +1,5 @@
+# v8 plus user-supplied language enforcement and contamination example.
+# Examples overlap evaluated letters; development comparison only.
+run_name: single_llm_document_v9_language_enforcement
+translation:
+  prompt_version: translate/v9_language_enforcement

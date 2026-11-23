@@ -1,0 +1,5 @@
+# v13 plus only the supplied internal language-consistency review block.
+# Single translation call, no separate validation/correction stage.
+run_name: single_llm_document_v14_language_review
+translation:
+  prompt_version: translate/v14_language_review

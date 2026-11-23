@@ -1,0 +1,4 @@
+# User-supplied replacement prompt; examples overlap evaluated letters.
+run_name: single_llm_document_v10_semantic_formal
+translation:
+  prompt_version: translate/v10_semantic_formal

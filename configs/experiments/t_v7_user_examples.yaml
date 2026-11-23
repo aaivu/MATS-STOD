@@ -1,0 +1,4 @@
+# User-supplied prompt; examples overlap Letter 7 content.
+run_name: single_llm_document_v7_user_examples
+translation:
+  prompt_version: translate/v7_user_examples

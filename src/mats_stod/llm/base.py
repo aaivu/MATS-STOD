@@ -50,6 +50,10 @@ class LLMClient(ABC):
     model: str = "unknown"
     provider: str = "unknown"
 
+    def cache_parameters(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Include provider-specific generation settings in response identity."""
+        return dict(params)
+
     @abstractmethod
     def complete(
         self,
