@@ -1,0 +1,16 @@
+Score the following translation from {{ source_lang }} to {{ target_lang }} with respect to
+the human reference on a continuous scale from 0 to 100, where score of zero means
+"no meaning preserved" and score of one hundred means "perfect meaning and grammar".
+
+{{ source_lang }}
+source: "{{ source_seg }}"
+
+{{ target_lang }}
+human reference: {{ reference_seg }}
+
+{{ target_lang }}
+translation: "{{ target_seg }}"
+
+Score:
+
+Return only a JSON object with a numeric "score" from 0 to 100.

@@ -34,6 +34,7 @@ from .io.parallel import (
 from .io.runs import RunDir
 from .io.split import create_split, select
 from .llm.factory import build_llm
+from .llm.probes import ProbeMode, resolve_probe
 
 app = typer.Typer(
     add_completion=False,
@@ -209,7 +210,9 @@ def _print_translation_discovery(settings: Settings, discovery: TranslationDisco
 @app.command()
 def eval(
     hyp: str | None = typer.Option(None, "--hyp", help="Directory of hypothesis .txt files."),
-    ref: str | None = typer.Option(None, "--ref", help="Directory of reference .txt files."),
+    ref: str | None = typer.Option(
+        None, "--ref", help="Optional directory of reference .txt files."
+    ),
     src: str | None = typer.Option(None, "--src", help="Directory of source .txt files."),
     saved_run: Path | None = typer.Option(None, "--run", help="Existing translation run."),
     data: str | None = typer.Option(None, "--data", help="Source/reference corpus for --run."),
@@ -224,8 +227,8 @@ def eval(
     """Run enabled quality metrics on text directories or a saved translation run."""
     if saved_run is not None and any(value is not None for value in (hyp, ref, src)):
         raise typer.BadParameter("--run cannot be combined with --hyp, --ref or --src")
-    if saved_run is None and (hyp is None or ref is None or data is not None):
-        raise typer.BadParameter("use --run [--data CORPUS], or --hyp DIR --ref DIR [--src DIR]")
+    if saved_run is None and (hyp is None or data is not None):
+        raise typer.BadParameter("use --run [--data CORPUS], or --hyp DIR [--ref DIR] [--src DIR]")
     try:
         if saved_run is not None:
             documents, saved_source, saved_target, notes = saved_run_inputs(
@@ -255,6 +258,10 @@ def eval(
             missing = [d.doc_id for d in documents if d.reference is not None and d.source is None]
             if missing:
                 typer.echo(f"Missing source text for learned metrics: {missing}; supply --src")
+        if settings.evaluation.llm_judge_enabled:
+            missing = [d.doc_id for d in documents if d.source is None]
+            if missing:
+                typer.echo(f"Missing source text for LLM judge: {missing}; supply --src")
         for issue in requirements(settings.evaluation):
             typer.echo(issue)
         typer.echo("Dry run: no models loaded, no scores or output files written.")
@@ -270,9 +277,20 @@ def eval(
         raise typer.BadParameter("evaluation output already exists; use a fresh --run-id")
     if saved_run is not None and output_path.resolve().is_relative_to(saved_run.resolve()):
         raise typer.BadParameter("evaluation output must be outside the original run")
+    judge_llm = build_llm(settings) if settings.evaluation.llm_judge_enabled else None
     run = RunDir.create(settings, prefix="eval", run_id=run_id)
-    result = evaluate_documents(documents, settings.evaluation)
-    write_report(run, settings, result.documents, result.corpus, None, extra={
+    if settings.evaluation.llm_judge_enabled:
+        version = settings.evaluation.llm_judge_prompt_version
+        run.write_text(f"prompts/{version}.jinja", prompt_text(version))
+    result = evaluate_documents(
+        documents,
+        settings.evaluation,
+        llm=judge_llm,
+        source_lang=settings.langs.source_name,
+        target_lang=settings.langs.target_name,
+    )
+    write_report(run, settings, result.documents, result.corpus,
+                 judge_llm.ledger if judge_llm else None, extra={
         **result.report_extra(), "notes": notes,
         "source_run": str(saved_run.resolve()) if saved_run else None,
     })
@@ -286,9 +304,13 @@ def _print_evaluation(result: EvaluationResult) -> None:
     for name, status in result.statuses.items():
         label = METRICS[name]
         if status["status"] == "completed":
-            score = (getattr(result.corpus, name) if name in {"chrf", "bleu"}
-                     else result.corpus.extra[name])
-            prefix = f"{label} score:" if name in {"comet", "xcomet"} else label
+            if name == "llm_judge":
+                score = status["mean_score"]
+            elif name in {"chrf", "bleu"}:
+                score = getattr(result.corpus, name)
+            else:
+                score = result.corpus.extra[name]
+            prefix = f"{label} score:" if name in {"comet", "xcomet", "llm_judge"} else label
             typer.echo(f"{prefix} {score}  documents {status['n_docs']}")
         else:
             typer.echo(f"{label}: {status['status']}" +
@@ -339,6 +361,9 @@ def translate(
         settings, prefix="translate-single-llm" if direct else "translate-dag",
         run_id=run_id, dry_run=dry_run,
     )
+    if settings.evaluation.llm_judge_enabled:
+        version = settings.evaluation.llm_judge_prompt_version
+        run.write_text(f"prompts/{version}.jinja", prompt_text(version))
     typer.echo(f"Translation condition: {settings.translation.condition}")
 
     evaluation_documents = []
@@ -386,18 +411,27 @@ def translate(
             evaluation_documents.append(EvaluationDocument(
                 pair.doc_id, result.output_text, result.reference_text, pair.source_text
             ))
-            if result.reference_text is None:
+            if result.reference_text is None and settings.evaluation.llm_judge_enabled:
+                typer.echo(
+                    f"Reference-based evaluation: skipped — no "
+                    f"{settings.langs.target_name} reference file"
+                )
+            elif result.reference_text is None:
                 typer.echo(
                     f"Evaluation: skipped — no {settings.langs.target_name} reference file"
                 )
             run.log(
                 "translated", doc_id=pair.doc_id, segments=len(result.segments),
                 reference_available=result.reference_text is not None,
-                evaluation_pending=not skip_evaluation and result.reference_text is not None,
+                evaluation_pending=not skip_evaluation and (
+                    result.reference_text is not None or settings.evaluation.llm_judge_enabled
+                ),
             )
 
     evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
-                                    skip=skip_evaluation, dry_run=dry_run)
+                                    skip=skip_evaluation, dry_run=dry_run, llm=llm,
+                                    source_lang=settings.langs.source_name,
+                                    target_lang=settings.langs.target_name)
     doc_scores, corpus = evaluation.documents, evaluation.corpus
     flagged = [
         {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
@@ -808,6 +842,12 @@ def show_config(
 @app.command("check-llm")
 def check_llm(
     config: str | None = typer.Option(None, "--config"),
+    probe: ProbeMode = typer.Option(
+        ProbeMode.auto, "--probe", help="Auto-detect the model or select a diagnostic request.",
+    ),
+    source: str = typer.Option("en", "--source", help="Translation probe source language."),
+    target: str = typer.Option("ta", "--target", help="Translation probe target language."),
+    text: str | None = typer.Option(None, "--text", help="Text for a translation probe."),
     send: bool = typer.Option(
         False, "--send", help="Actually send one tiny test call (costs a few tokens)."
     ),
@@ -822,6 +862,11 @@ def check_llm(
     typer.echo(f"provider : {settings.llm.provider}")
     typer.echo(f"backend  : {settings.llm.backend}")
     typer.echo(f"model    : {settings.llm.model}")
+    mode = resolve_probe(probe, settings.llm.model)
+    typer.echo(f"probe    : {mode.value}")
+    if mode == ProbeMode.translategemma:
+        typer.echo(f"Test: direct translation {source} -> {target} via /completions (128 tokens).")
+        typer.echo("This does not test extraction, JSON output, or the full pipeline.")
     typer.echo("")
     typer.echo("Environment:")
     for name, state in credential_status().items():
@@ -845,13 +890,39 @@ def check_llm(
     from .llm.base import Message
 
     try:
-        response = provider.complete(
-            [Message("user", "Reply with the single word: ok")],
-            max_output_tokens=8,
-            temperature=0.0,
-        )
+        if mode == ProbeMode.translategemma:
+            from .llm.base import LLMError
+            from .llm.openai_compat import OpenAICompatClient
+
+            if not isinstance(provider, OpenAICompatClient):
+                raise LLMError("The TranslateGemma probe requires llm.provider = openai_compat.")
+            if source not in settings.langs.names or target not in settings.langs.names:
+                raise LLMError("Add source/target language names to langs.names in your config.")
+            if text is None and source != "en":
+                raise LLMError("Provide --text in the source language when --source is not en.")
+            probe_text = text if text is not None else "Please submit your application."
+            if not probe_text.strip():
+                raise LLMError("Translation probe --text must not be empty.")
+            response = provider.check_translation(
+                text=probe_text, source=source, target=target,
+                source_name=settings.langs.names[source],
+                target_name=settings.langs.names[target],
+            )
+        else:
+            response = provider.complete(
+                [Message("user", "Reply with the single word: ok")],
+                max_output_tokens=8,
+                temperature=0.0,
+            )
+        if not response.text.strip() or response.raw.get("finish_reason") == "length":
+            raise ValueError("The probe returned empty or truncated output; check the server logs.")
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"Call failed: {exc}")
+        if mode == ProbeMode.translategemma:
+            typer.echo(
+                "This probe requires /v1/completions support. "
+                "Check the served model ID and server logs."
+            )
         raise typer.Exit(code=1) from exc
     typer.echo(
         f"Call succeeded. Reply: {response.text[:60]!r} "

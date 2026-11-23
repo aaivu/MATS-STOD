@@ -109,6 +109,13 @@ def _echo(messages: list[Message], params: dict[str, Any]) -> str:
     import json
 
     prompt = "\n\n".join(m.content for m in messages)
+    if "continuous scale from 0 to 100" in prompt:
+        return json.dumps({"score": 80.0})
+    if "--- TRANSLATION TO JUDGE" in prompt:
+        return json.dumps(
+            {"score": 3, "rationale": "Offline fake judge response."},
+            ensure_ascii=False,
+        )
     if prompt.startswith("You identify domain-specific terminology"):
         return json.dumps({"terms": []})
     if prompt.startswith("GRAFT local memory extraction:"):

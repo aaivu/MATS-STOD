@@ -19,7 +19,7 @@ llm:
   max_output_tokens: 4096
   timeout_s: 120.0
   max_retries: 3
-  thinking_budget: null      # null = model default, 0 = no reasoning
+  thinking_budget: 0        # null = model default, 0 = no reasoning
   cache_path: .cache/llm_cache.sqlite
   use_cache: true
   project: null             # falls back to $GOOGLE_CLOUD_PROJECT
@@ -84,7 +84,7 @@ terminology:
   method: hybrid
   glossary_path: data/glossaries/imported.si-ta.json
   prompt_version: terminology_v1
-  max_output_tokens: 1024
+  max_output_tokens: 4096
   thinking_budget: 0
   retry_on_parse_failure: 1
   request_token_limit: 32000
@@ -109,6 +109,10 @@ evaluation:
   xcomet_batch_size: 8
   xcomet_gpus: 0
   xcomet_lite_repo: vendor/xCOMET-lite
+  llm_judge_enabled: false
+  llm_judge_prompt_version: judge/v3_error_focused
+  llm_judge_max_output_tokens: 512
+  llm_judge_temperature: 0.0
 
 paths:
   parallel: data/parallel
