@@ -1,0 +1,4 @@
+# One-rule prompt experiment. Layer after provider and single_llm_document.
+run_name: single_llm_document_v5_target_language
+translation:
+  prompt_version: translate/v5_target_language

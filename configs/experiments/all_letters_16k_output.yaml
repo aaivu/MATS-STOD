@@ -1,0 +1,4 @@
+# Common output allowance for all-letter prompt comparisons.
+# The initial v13 all-letter run reached the 8,192-token cap on Letter_1_11.
+llm:
+  max_output_tokens: 16384

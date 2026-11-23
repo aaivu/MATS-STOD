@@ -1,0 +1,8 @@
+# Layer after server.yaml, single_llm_document.yaml and t_v13_accuracy_fluency.yaml.
+# Each complete document passes through hybrid terminology, then translation.
+run_name: whole_document_v13_terminology
+translation:
+  condition: single_llm_document
+terminology:
+  enabled: true
+  method: hybrid

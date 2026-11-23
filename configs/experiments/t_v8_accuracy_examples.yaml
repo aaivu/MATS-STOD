@@ -1,0 +1,5 @@
+# v7 plus user-supplied accuracy rules and six additional examples.
+# Examples overlap the evaluated letters; development comparison only.
+run_name: single_llm_document_v8_accuracy_examples
+translation:
+  prompt_version: translate/v8_accuracy_examples

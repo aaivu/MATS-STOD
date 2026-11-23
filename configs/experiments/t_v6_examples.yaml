@@ -1,0 +1,6 @@
+# v1 plus two illustrative examples proposed in the conversation.
+# Neither example is taken from a scored letter or its reference translation.
+# Layer after the provider and single_llm_document overlays.
+run_name: single_llm_document_v6_examples
+translation:
+  prompt_version: translate/v6_examples
