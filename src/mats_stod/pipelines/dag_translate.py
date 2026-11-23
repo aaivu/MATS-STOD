@@ -380,10 +380,14 @@ def translate_document(
     if terminology_active:
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
+    checkpoint_settings = settings.model_dump(mode="json")
+    if settings.segmentation.effective_input_unit == "sentence":
+        # Sentence mode has the same execution contract as pre-section runs.
+        del checkpoint_settings["segmentation"]["input_unit"]
     fingerprint = _fingerprint({
         "execution_version": 5,
         "source": pair.source_text,
-        "settings": settings.model_dump(mode="json"),
+        "settings": checkpoint_settings,
         "prompts": {v: prompt_text(v) for v in prompt_versions},
         "glossary_hash": glossary.content_hash if glossary is not None else None,
         "provider": llm.provider.provider,

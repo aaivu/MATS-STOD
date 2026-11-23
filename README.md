@@ -707,19 +707,38 @@ prior raw overlay also changes segmentation limits and parent pruning.
 
 ## Segmentation
 
-`GraftDiscourseSegmenter` reproduces GRAFT's discourse agent, the only
-segmenter this project runs for now. A discourse
-starts at one sentence and grows greedily, asking the model once per candidate
-next sentence whether it belongs. Cost is one call per boundary considered,
-linear in sentences.
+`GraftDiscourseSegmenter` starts a discourse with one candidate unit and grows
+it greedily, asking the model once per next candidate whether it belongs. Cost
+is one call per boundary considered, linear in candidate units.
 
-The model only ever answers yes or no. Segments are assembled from sentence
+The model only ever answers yes or no. Segments are assembled from contiguous
 spans computed from the source string, so the model cannot rewrite the
 document and the invariants hold without trusting it.
 
 The sentence splitter handles Sinhala and Tamil punctuation and does not split
 on abbreviations (`කි.මී.`, `எ.கா.`), decimals (`115.5`), or clause numbering
 (`3.1`).
+
+For a standalone letter, pass the source file directly to any of the three
+commands. The default `segmentation.input_unit: auto` uses one candidate per
+blank-line-delimited section for `--input` and sentence candidates for
+datasets. Set `segmentation.input_unit` to `blank_line` or `sentence` in a
+config to select either explicitly.
+
+```bash
+letter='/path/to/Letters (S)_1300_aligned.txt'
+uv run mats-stod segment --input "$letter" --source si --target ta
+uv run mats-stod build-graph --input "$letter" --source si --target ta
+uv run mats-stod translate --input "$letter" --source si --target ta
+```
+
+The discourse agent can merge adjacent sections using its usual yes/no
+decisions. The example uses the default `graft_baseline` translation condition,
+which uses the dependencies between the resulting discourses. Single line
+breaks within a section stay in the source span, and
+the translation is assembled with the original separators between discourses.
+The standalone file is source-only, so reference-based scores require a
+separate evaluation with a reference.
 
 ## Gold annotation
 

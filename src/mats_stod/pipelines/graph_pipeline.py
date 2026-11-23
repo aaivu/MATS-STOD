@@ -89,6 +89,8 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
         {
             "edge_inferrer": inferrer.name,
             "segmenter": seg.stats.get("segmenter"),
+            "input_unit": seg.stats.get("input_unit"),
+            "n_input_units": seg.stats.get("n_input_units"),
             "n_structural_proposed": len(structural),
             "n_inferred_proposed": len(inferred.edges),
             "assembly": assembly.as_dict(),

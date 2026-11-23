@@ -27,9 +27,11 @@ from .evaluation.runner import (
 from .evaluation.terminology import aggregate_terminology_scores
 from .io.env import credential_status, load_env_file
 from .io.parallel import (
+    DocPair,
     TranslationDiscovery,
     discover_translation_inputs,
     load_parallel,
+    load_source_file,
 )
 from .io.runs import RunDir
 from .io.split import create_split, select
@@ -101,6 +103,38 @@ def _load_docs(
             f"no document pairs for direction {settings.langs.direction} under {root}"
         )
     return pairs, root, str(split_path) if doc_ids is not None else None
+
+
+def _load_cli_source(settings: Settings, path: Path, **dataset_options: Any) -> DocPair:
+    conflicts = [
+        f"--{name.replace('_', '-')}" for name, value in dataset_options.items()
+        if value is not None
+    ]
+    if conflicts:
+        raise typer.BadParameter(
+            f"cannot combine with {', '.join(conflicts)}", param_hint="--input",
+        )
+    try:
+        pair = load_source_file(path, settings.langs.source, settings.langs.target)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc), param_hint="--input") from exc
+    if settings.segmentation.input_unit == "auto":
+        settings.segmentation.input_unit = "blank_line"
+    return pair
+
+
+def _analysis_inputs(
+    settings: Settings, input_file: Path | None, data: str | None,
+    portion: str | None, max_docs: int | None,
+) -> tuple[list[DocPair], dict[str, Any]]:
+    if input_file is not None:
+        pair = _load_cli_source(settings, input_file, data=data, portion=portion, max_docs=max_docs)
+        return [pair], {"input_file": str(pair.source_path)}
+    selected_portion = "dev" if portion is None else portion
+    pairs, input_root, split_file = _load_docs(settings, data, selected_portion, max_docs)
+    return pairs, {
+        "portion": selected_portion, "split_file": split_file, "input_directory": input_root,
+    }
 
 
 _TRANSLATION_DIRECTIONS = {
@@ -329,10 +363,11 @@ def translate(
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data", help="Parallel data directory."),
+    input_file: Path | None = typer.Option(None, "--input", help="Standalone source text file."),
     doc_id: str | None = typer.Option(
         None, "--doc-id", help="Select one document folder by name within --data."
     ),
-    portion: str = typer.Option("all", "--portion", help="dev, test or all."),
+    portion: str | None = typer.Option(None, "--portion", help="Dataset split (default: all)."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
     model: str | None = typer.Option(None, "--model"),
@@ -343,7 +378,7 @@ def translate(
                                        help="Write translations without running evaluation."),
     run_id: str | None = typer.Option(None, "--run-id"),
 ) -> None:
-    """Run the configured translation condition over folders in data/parallel."""
+    """Translate a source file or dataset using the configured condition."""
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     from .pipelines.dag_translate import (
@@ -354,9 +389,36 @@ def translate(
 
     source, target = _resolve_translation_direction(source, target)
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    discovery = _translation_discovery(settings, data, portion, max_docs, doc_id)
-    pairs = discovery.pairs
-    _print_translation_discovery(settings, discovery)
+    if input_file is not None:
+        pair = _load_cli_source(
+            settings, input_file, data=data, doc_id=doc_id, portion=portion, max_docs=max_docs,
+        )
+        pairs = [pair]
+        input_selection = {"input_file": str(pair.source_path)}
+        input_summary = dict(input_selection)
+        typer.echo(
+            f"Translation direction: {settings.langs.source_name} → {settings.langs.target_name}"
+        )
+        typer.echo(f"Input file: {pair.source_path}")
+    else:
+        selected_portion = "all" if portion is None else portion
+        discovery = _translation_discovery(settings, data, selected_portion, max_docs, doc_id)
+        pairs = discovery.pairs
+        _print_translation_discovery(settings, discovery)
+        skipped = [{"doc_id": item.doc_id, "reason": item.reason} for item in discovery.skipped]
+        input_selection = {
+            "portion": selected_portion,
+            "split_file": settings.paths.split_file if selected_portion != "all" else None,
+            "input_directory": str(discovery.root),
+            "skipped_folders": skipped,
+        }
+        input_summary = {
+            "input_directory": str(discovery.root),
+            "discovered_folders": discovery.discovered_count,
+            "valid_folders": discovery.valid_count,
+            "selected_folders": len(pairs),
+            "skipped_folders": skipped,
+        }
     llm = build_llm(settings, dry_run=dry_run)
     direct = settings.translation.condition == "single_llm_document"
     run = RunDir.create(
@@ -365,10 +427,8 @@ def translate(
     )
     with trace_workflow(
         run, llm, "translate", document_ids=[pair.doc_id for pair in pairs],
-        portion=portion, split_file=settings.paths.split_file if portion != "all" else None,
-        input_directory=str(discovery.root),
-        skipped_folders=[{"doc_id": item.doc_id, "reason": item.reason}
-                         for item in discovery.skipped],
+        segmentation_input_unit=None if direct else settings.segmentation.effective_input_unit,
+        **input_selection,
     ) as trace:
         if settings.evaluation.llm_judge_enabled:
             version = settings.evaluation.llm_judge_prompt_version
@@ -476,17 +536,10 @@ def translate(
                     )),
                 } if terminology_active else None),
                 "input_summary": {
-                    "input_directory": str(discovery.root),
-                    "discovered_folders": discovery.discovered_count,
-                    "valid_folders": discovery.valid_count,
-                    "selected_folders": len(pairs),
+                    **input_summary,
                     "translated_documents": len(pairs),
                     "evaluated_documents": len(doc_scores),
                     "source_only_documents": sum(p.reference_text is None for p in pairs),
-                    "skipped_folders": [
-                        {"doc_id": item.doc_id, "reason": item.reason}
-                        for item in discovery.skipped
-                    ],
                 },
             },
         )
@@ -545,7 +598,8 @@ def segment(
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data"),
-    portion: str = typer.Option("dev", "--portion"),
+    input_file: Path | None = typer.Option(None, "--input", help="Standalone source text file."),
+    portion: str | None = typer.Option(None, "--portion", help="Dataset split (default: dev)."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
     model: str | None = typer.Option(None, "--model"),
@@ -558,13 +612,13 @@ def segment(
     from .pipelines.segment_pipeline import run_segmentation
 
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    pairs, input_root, split_file = _load_docs(settings, data, portion, max_docs)
+    pairs, input_selection = _analysis_inputs(settings, input_file, data, portion, max_docs)
     llm = build_llm(settings, dry_run=dry_run)
     run = RunDir.create(settings, prefix="segment-graft", run_id=run_id, dry_run=dry_run)
 
     with trace_workflow(
         run, llm, "segment", document_ids=[pair.doc_id for pair in pairs],
-        portion=portion, split_file=split_file, input_directory=input_root,
+        segmentation_input_unit=settings.segmentation.effective_input_unit, **input_selection,
     ):
         extra = run_segmentation(pairs, settings, llm, run)
         write_report(run, settings, [], None, llm.ledger, extra=extra)
@@ -581,7 +635,8 @@ def build_graph(
     config: str | None = typer.Option(None, "--config"),
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data"),
-    portion: str = typer.Option("dev", "--portion"),
+    input_file: Path | None = typer.Option(None, "--input", help="Standalone source text file."),
+    portion: str | None = typer.Option(None, "--portion", help="Dataset split (default: dev)."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
     model: str | None = typer.Option(None, "--model"),
@@ -594,13 +649,13 @@ def build_graph(
     from .pipelines.graph_pipeline import run_graph_build
 
     settings = _settings(config, experiment, source, target, model=model, provider=provider)
-    pairs, input_root, split_file = _load_docs(settings, data, portion, max_docs)
+    pairs, input_selection = _analysis_inputs(settings, input_file, data, portion, max_docs)
     llm = build_llm(settings, dry_run=dry_run)
     run = RunDir.create(settings, prefix="graph-graft", run_id=run_id, dry_run=dry_run)
 
     with trace_workflow(
         run, llm, "build-graph", document_ids=[pair.doc_id for pair in pairs],
-        portion=portion, split_file=split_file, input_directory=input_root,
+        segmentation_input_unit=settings.segmentation.effective_input_unit, **input_selection,
     ):
         extra = run_graph_build(pairs, settings, llm, run)
         write_report(run, settings, [], None, llm.ledger, extra=extra)

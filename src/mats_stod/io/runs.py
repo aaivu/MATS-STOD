@@ -69,6 +69,8 @@ class RunDir:
         config_path = run.path / "config_used.yaml"
         if config_path.exists():
             previous = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            if isinstance(previous, dict) and isinstance(previous.get("segmentation"), dict):
+                previous["segmentation"].setdefault("input_unit", "auto")
             if previous != settings.model_dump(mode="json"):
                 raise RunConfigurationError(
                     "Run configuration differs from config_used.yaml. Use a fresh --run-id; "

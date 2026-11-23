@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from mats_stod.io.parallel import DocPair
 from mats_stod.llm.factory import build_llm
 from mats_stod.llm.fake import FakeLLM
 from mats_stod.parsing.base import build_parser
+from mats_stod.pipelines.graph_pipeline import build_document_graph
 from mats_stod.schemas import DiscourseGraph
 from mats_stod.segmentation.graft_discourse import GraftDiscourseSegmenter
 
@@ -58,6 +60,23 @@ def test_graft_all_no_produces_one_segment_per_sentence(settings, sample_doc):
     result, _ = graft(settings, "no", sample_doc)
     assert len(result.segments) == result.stats["n_sentence_units"]
     check_invariants(sample_doc, result.segments, settings)
+
+
+def test_graft_can_merge_sections_before_inferring_graph_edges(settings):
+    settings.segmentation.input_unit = "blank_line"
+    settings.llm.use_cache = False
+    source = "Section one. Still section one.\n\nSection two.\n\nSection three.\n\nSection four."
+    pair = DocPair("letter", "si", "ta", source, reference_text=None)
+    fake = FakeLLM(responses=["yes", "no", "no", "yes"])
+    result = build_document_graph(pair, settings, build_llm(settings, provider=fake))
+    first, second, third = result.graph.segments
+    assert first.text == source.split("\n\nSection three.")[0]
+    assert first.metadata["n_sections"] == 2
+    assert len(first.block_ids) == 2
+    assert result.stats["n_input_units"] == 4
+    assert result.stats["inferrer_n_planned_calls"] == 1
+    assert result.graph.parents(third.seg_id) == [first.seg_id, second.seg_id]
+    assert fake.call_count == 4
 
 
 def test_graft_call_count_is_one_per_boundary_considered(settings, sample_doc):

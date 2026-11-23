@@ -158,7 +158,8 @@ def test_empty_document(settings):
     assert llm.ledger.n_calls == 0
 
 
-def test_checkpoint_rejects_changes_before_graph_requests(settings, monkeypatch):
+@pytest.mark.parametrize("changed_setting", ["context_depth", "input_unit"])
+def test_checkpoint_rejects_changes_before_graph_requests(settings, monkeypatch, changed_setting):
     graph = make_graph(1, [])
     pair = DocPair(
         doc_id="d",
@@ -178,7 +179,10 @@ def test_checkpoint_rejects_changes_before_graph_requests(settings, monkeypatch)
     n_calls = llm.ledger.n_calls
     dag_translate.translate_document(pair, settings, llm, saver)
     assert llm.ledger.n_calls == n_calls
-    settings.translation.dag_context_depth += 1
+    if changed_setting == "input_unit":
+        settings.segmentation.input_unit = "blank_line"
+    else:
+        settings.translation.dag_context_depth += 1
     monkeypatch.setattr(
         dag_translate,
         "build_document_graph",

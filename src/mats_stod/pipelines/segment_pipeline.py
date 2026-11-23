@@ -141,6 +141,8 @@ def _aggregate_stats(results: list[DocumentSegmentation]) -> dict[str, Any]:
     return {
         "n_documents": len(results),
         "segmenter": results[0].stats.get("segmenter"),
+        "input_unit": results[0].stats.get("input_unit"),
+        "n_input_units_total": sum(r.stats["n_input_units"] for r in results),
         "n_segments_total": n_segments,
         "segments_per_document": round(n_segments / len(results), 2),
         "chars_mean": round(sum(lengths) / len(lengths), 1) if lengths else 0,

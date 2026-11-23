@@ -267,3 +267,21 @@ def test_reusing_run_preserves_provenance_and_rejects_changed_settings(settings)
         RunDir.create(settings, 'test', run_id='fixed')
     assert (run.path / 'run_meta.json').read_bytes() == original_meta
     assert (run.path / 'config_used.yaml').read_bytes() == original_config
+
+
+def test_reusing_run_created_before_segmentation_input_unit(settings):
+    import yaml
+
+    from mats_stod.io.runs import RunConfigurationError
+
+    run = RunDir.create(settings, "test", run_id="old-config")
+    config = settings.model_dump(mode="json")
+    del config["segmentation"]["input_unit"]
+    legacy_yaml = yaml.safe_dump(config)
+    config_path = run.path / "config_used.yaml"
+    config_path.write_text(legacy_yaml)
+    RunDir.create(settings, "test", run_id="old-config")
+    assert config_path.read_text() == legacy_yaml
+    settings.segmentation.input_unit = "blank_line"
+    with pytest.raises(RunConfigurationError, match="fresh --run-id"):
+        RunDir.create(settings, "test", run_id="old-config")

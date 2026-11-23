@@ -186,14 +186,20 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         ]:
             lines.append("\nCorpus evaluation: unavailable — no reference files\n")
         lines.append("\n## Translation inputs\n")
+        if "input_file" in input_summary:
+            input_rows = [["input file", input_summary["input_file"]]]
+        else:
+            input_rows = [
+                ["input directory", input_summary["input_directory"]],
+                ["discovered folders", input_summary["discovered_folders"]],
+                ["valid folders", input_summary["valid_folders"]],
+                ["selected folders", input_summary["selected_folders"]],
+            ]
         lines.append(
             _table(
                 ["measure", "value"],
                 [
-                    ["input directory", input_summary["input_directory"]],
-                    ["discovered folders", input_summary["discovered_folders"]],
-                    ["valid folders", input_summary["valid_folders"]],
-                    ["selected folders", input_summary["selected_folders"]],
+                    *input_rows,
                     ["translated documents", input_summary["translated_documents"]],
                     ["evaluated documents", input_summary["evaluated_documents"]],
                     ["source-only documents", input_summary["source_only_documents"]],

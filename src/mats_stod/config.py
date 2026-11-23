@@ -96,6 +96,7 @@ class SentenceSplitSettings(BaseModel):
 
 
 class SegmentationSettings(BaseModel):
+    input_unit: Literal["auto", "sentence", "blank_line"] = "auto"
     min_segment_chars: int = 40
     max_segment_chars: int = 1200
     #: GRAFT's max_discourse_length analogue: a hard cap that forces a
@@ -119,6 +120,10 @@ class SegmentationSettings(BaseModel):
     #: would silently turn every decision into a segment boundary. Raise it to
     #: study whether reasoning improves boundary quality.
     decision_thinking_budget: int | None = 0
+
+    @property
+    def effective_input_unit(self) -> Literal["sentence", "blank_line"]:
+        return "blank_line" if self.input_unit == "blank_line" else "sentence"
 
 
 class GraphSettings(BaseModel):
