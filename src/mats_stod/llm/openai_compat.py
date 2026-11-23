@@ -39,6 +39,11 @@ class OpenAICompatClient(LLMClient):
         self.settings = settings
         self.model = settings.model
 
+    def cache_parameters(self, params: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.extra_body:
+            return {**params, "_openai_extra_body": self.settings.extra_body}
+        return dict(params)
+
     def complete(
         self,
         messages: list[Message],
@@ -55,18 +60,21 @@ class OpenAICompatClient(LLMClient):
             kwargs["response_format"] = {"type": "json_object"}
         if params.get("stop"):
             kwargs["stop"] = list(params["stop"])
+        if self.settings.extra_body:
+            kwargs["extra_body"] = self.settings.extra_body.copy()
 
         return self._request(kwargs)
 
     def check_translation(
         self, *, text: str, source: str, target: str, source_name: str, target_name: str,
+        max_output_tokens: int = 128,
     ) -> LLMResponse:
         """Test TranslateGemma without passing through the server's chat template."""
         return self._request({
             "model": self.model,
             "prompt": translation_probe_prompt(text, source, target, source_name, target_name),
             "temperature": 0.0,
-            "max_tokens": 128,
+            "max_tokens": max_output_tokens,
             "stop": ["<end_of_turn>", "<eos>"],
             # The rendered prompt already includes BOS and turn delimiters.
             "extra_body": {"add_special_tokens": False},
@@ -94,7 +102,12 @@ class OpenAICompatClient(LLMClient):
                     tokens_out=int(getattr(usage, "completion_tokens", 0) or 0),
                     model=self.model,
                     latency_s=latency,
-                    raw={"finish_reason": resp.choices[0].finish_reason},
+                    raw={
+                        "finish_reason": resp.choices[0].finish_reason,
+                        "reasoning_chars": len(
+                            getattr(resp.choices[0].message, "reasoning_content", None) or ""
+                        ) if not raw_completion else 0,
+                    },
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = exc

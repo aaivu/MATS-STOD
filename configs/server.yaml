@@ -1,16 +1,32 @@
-# Connection test configuration for the current TranslateGemma deployment.
-# Confirm the currently served model ID before use if the server has changed.
+# University Gemma deployment, verified against /v1/models on 2026-10-19.
 # Keep the endpoint and API key in .env; see docs/server-model.md.
-# check-llm auto-detects TranslateGemma and uses a direct translation probe.
-# This config does not make TranslateGemma compatible with the full pipeline.
-run_name: server_model_smoke_test
+run_name: university_gemma_translation_terminology
 llm:
   provider: openai_compat
-  model: google/translategemma-12b-it
-  max_output_tokens: 4096
+  model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
+  max_output_tokens: 8192
+  # llama.cpp: ask for the final JSON answer without a separate thought channel.
+  extra_body:
+    chat_template_kwargs:
+      enable_thinking: false
+    reasoning_effort: none
   # Avoid reusing cached results while checking a new deployment.
   use_cache: false
 translation:
+  # Pass the complete source through terminology and translation only.
   condition: single_llm_document
 terminology:
-  enabled: false
+  enabled: true
+  # Model-based detection plus deterministic glossary matching.
+  method: hybrid
+  # Whole-document extraction needs more room than a single-segment probe.
+  max_output_tokens: 4096
+  # Use your validated glossary; do not substitute the synthetic demo glossary.
+  glossary_path: data/glossaries/imported.si-ta.json
+evaluation:
+  # Score the saved translation in the same run after translation completes.
+  chrf_enabled: true
+  bleu_enabled: true
+  comet_enabled: false
+  xcomet_enabled: true
+  xcomet_model: myyycroft/XCOMET-lite

@@ -93,7 +93,21 @@ def test_general_model_keeps_chat_probe(server):
     endpoint, request = server.calls[0]
     assert endpoint == "chat"
     assert request["messages"] == [{"role": "user", "content": "Reply with the single word: ok"}]
-    assert request["max_tokens"] == 8
+    assert request["max_tokens"] == 256
+
+
+@pytest.mark.parametrize("probe,endpoint", [("chat", "chat"), ("translategemma", "completion")])
+def test_probe_output_limit_override(server, probe, endpoint):
+    result = invoke(server, "--probe", probe, "--max-output-tokens", "1024", "--send")
+    assert result.exit_code == 0, result.output
+    assert server.calls[0][0] == endpoint
+    assert server.calls[0][1]["max_tokens"] == 1024
+
+
+def test_probe_rejects_nonpositive_limit_before_request(server):
+    result = invoke(server, "--max-output-tokens", "0", "--send")
+    assert result.exit_code != 0
+    assert not server.calls
 
 
 def test_explicit_probe_handles_served_alias(server):
@@ -123,6 +137,8 @@ def test_empty_or_truncated_probe_does_not_report_success(server, text, finish_r
     result = invoke(server, "--send")
     assert result.exit_code == 1
     assert "empty or truncated" in result.output
+    assert f"finish_reason={finish_reason!r}" in result.output
+    assert "--max-output-tokens 1024" in result.output
     assert "Call succeeded" not in result.output
 
 
@@ -142,3 +158,28 @@ def test_regular_structured_calls_still_use_chat(server):
     endpoint, request = server.calls[0]
     assert endpoint == "chat"
     assert request["response_format"] == {"type": "json_object"}
+
+
+def test_server_options_are_forwarded_and_separate_cached_results(server, tmp_path):
+    from mats_stod.llm.cache import LLMCache
+    from mats_stod.llm.client import CachedLLM
+    from mats_stod.llm.ledger import CallLedger
+
+    settings = LLMSettings(max_retries=1, extra_body={
+        "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
+    })
+    provider = OpenAICompatClient(settings)
+    llm = CachedLLM(provider, LLMCache(tmp_path / "responses.sqlite"), CallLedger())
+    messages = [Message("user", "Return JSON")]
+    llm.complete(messages)
+    assert server.calls[-1][1]["extra_body"] == settings.extra_body
+    assert llm.is_cached(messages)
+    settings.extra_body = {"chat_template_kwargs": {"enable_thinking": True}}
+    assert not llm.is_cached(messages)
+    llm.complete(messages)
+    assert len(server.calls) == 2
+    llm.discard_invalid(messages)
+    assert not llm.is_cached(messages)
+    settings.extra_body = {"chat_template_kwargs": {"enable_thinking": False},
+                           "reasoning_effort": "none"}
+    assert llm.is_cached(messages)

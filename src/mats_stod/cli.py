@@ -848,6 +848,10 @@ def check_llm(
     source: str = typer.Option("en", "--source", help="Translation probe source language."),
     target: str = typer.Option("ta", "--target", help="Translation probe target language."),
     text: str | None = typer.Option(None, "--text", help="Text for a translation probe."),
+    max_output_tokens: int | None = typer.Option(
+        None, "--max-output-tokens", min=1,
+        help="Probe output limit. Defaults to 256 for chat or 128 for TranslateGemma.",
+    ),
     send: bool = typer.Option(
         False, "--send", help="Actually send one tiny test call (costs a few tokens)."
     ),
@@ -863,9 +867,11 @@ def check_llm(
     typer.echo(f"backend  : {settings.llm.backend}")
     typer.echo(f"model    : {settings.llm.model}")
     mode = resolve_probe(probe, settings.llm.model)
+    output_limit = max_output_tokens or (128 if mode == ProbeMode.translategemma else 256)
     typer.echo(f"probe    : {mode.value}")
+    typer.echo(f"probe output limit: {output_limit} tokens")
     if mode == ProbeMode.translategemma:
-        typer.echo(f"Test: direct translation {source} -> {target} via /completions (128 tokens).")
+        typer.echo(f"Test: direct translation {source} -> {target} via /completions ({output_limit} tokens).")
         typer.echo("This does not test extraction, JSON output, or the full pipeline.")
     typer.echo("")
     typer.echo("Environment:")
@@ -907,15 +913,21 @@ def check_llm(
                 text=probe_text, source=source, target=target,
                 source_name=settings.langs.names[source],
                 target_name=settings.langs.names[target],
+                max_output_tokens=output_limit,
             )
         else:
             response = provider.complete(
                 [Message("user", "Reply with the single word: ok")],
-                max_output_tokens=8,
+                max_output_tokens=output_limit,
                 temperature=0.0,
             )
         if not response.text.strip() or response.raw.get("finish_reason") == "length":
-            raise ValueError("The probe returned empty or truncated output; check the server logs.")
+            raise ValueError(
+                "The probe returned empty or truncated output "
+                f"(finish_reason={response.raw.get('finish_reason')!r}, "
+                f"output_tokens={response.tokens_out}, limit={output_limit}). "
+                "Retry with --max-output-tokens 1024; if it persists, check the server logs."
+            )
     except Exception as exc:  # noqa: BLE001
         typer.echo(f"Call failed: {exc}")
         if mode == ProbeMode.translategemma:

@@ -359,6 +359,37 @@ def test_non_substring_candidates_retry_then_fail(settings):
             segment("source text")
         )
     assert llm.ledger.by_purpose()["terminology_extraction"]["calls"] == 2
+    assert "candidate surface 'invented' is not an exact source substring" in llm.provider.prompts()[1]
+
+
+def test_non_substring_retry_can_omit_invalid_candidate(settings):
+    settings.terminology.retry_on_parse_failure = 1
+    settings.llm.use_cache = False
+    bad = _candidate_response("invented", "invented")
+    provider = FakeLLM(responses=[bad, '{"terms": []}'])
+    llm = build_llm(settings, provider=provider)
+    record = TerminologyAgent(settings, llm, GlossaryStore.from_settings(settings)).extract(
+        segment("source text")
+    )
+    assert record.candidates == []
+    assert len(record.parse_failures) == 1
+    assert "Omit a candidate" in provider.prompts()[1]
+
+
+def test_whitespace_retry_suggests_exact_source_but_still_requires_it(settings):
+    settings.terminology.retry_on_parse_failure = 1
+    settings.llm.use_cache = False
+    provider = FakeLLM(responses=[
+        _candidate_response("source term", "source term"),
+        _candidate_response("source  term", "source term"),
+    ])
+    llm = build_llm(settings, provider=provider)
+    record = TerminologyAgent(settings, llm, GlossaryStore.from_settings(settings)).extract(
+        segment("source  term")
+    )
+    assert record.candidates[0].surface == "source  term"
+    assert len(record.parse_failures) == 1
+    assert 'Copy this exact source substring as a JSON string: "source  term"' in provider.prompts()[1]
 
 
 def test_translation_prompt_gives_glossary_precedence_over_memory(settings):

@@ -52,7 +52,8 @@ class CachedLLM:
         **params: Any,
     ) -> LLMResponse:
         self.ledger.request_purposes.append(purpose)
-        key = cache_key(self.provider.provider, self.provider.model, messages, schema, params)
+        key = cache_key(self.provider.provider, self.provider.model, messages, schema,
+                        self.provider.cache_parameters(params))
 
         if self.cache is not None:
             hit = self.cache.get(key)
@@ -100,7 +101,8 @@ class CachedLLM:
         """
         if self.cache is None:
             return False
-        key = cache_key(self.provider.provider, self.provider.model, messages, schema, params)
+        key = cache_key(self.provider.provider, self.provider.model, messages, schema,
+                        self.provider.cache_parameters(params))
         return self.cache.get(key) is not None
 
     def discard_invalid(
@@ -109,5 +111,6 @@ class CachedLLM:
         """Do not let a schema-invalid cached response prevent checkpoint recovery."""
         if self.cache is not None:
             self.cache.discard(cache_key(
-                self.provider.provider, self.provider.model, messages, schema, params,
+                self.provider.provider, self.provider.model, messages, schema,
+                self.provider.cache_parameters(params),
             ))

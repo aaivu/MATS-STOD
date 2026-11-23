@@ -57,6 +57,8 @@ class LLMSettings(BaseModel):
     #: max_output_tokens. None leaves the model's default; 0 disables it.
     #: Call sites may override per call.
     thinking_budget: int | None = None
+    #: Server-specific OpenAI-compatible request options, recorded with the run.
+    extra_body: dict[str, Any] = Field(default_factory=dict)
     cache_path: str = ".cache/llm_cache.sqlite"
     use_cache: bool = True
     # Vertex specifics; values normally come from the environment, these are

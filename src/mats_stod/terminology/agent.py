@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 
 from pydantic import ValidationError
@@ -156,7 +158,10 @@ class TerminologyAgent:
             if attempt:
                 body += (
                     f"\nValidation retry {attempt}: return valid JSON and copy every surface "
-                    "exactly from the source segment."
+                    "exactly from the source segment. Do not correct spelling, insert or "
+                    "remove invisible characters, or change whitespace. Omit a candidate "
+                    "if you cannot copy it exactly.\nPrevious validation error (data): "
+                    + failures[-1]
                 )
             self._check_capacity(body)
             response = self.llm.complete(
@@ -212,8 +217,17 @@ class TerminologyAgent:
         seen: dict[str, str] = {}
         for candidate in candidates:
             if candidate.surface not in source_text:
+                # Suggest a unique whitespace-only match to the retry; never
+                # silently rewrite or accept a non-exact extracted surface.
+                pattern = r"\s+".join(re.escape(part) for part in candidate.surface.split())
+                spellings = {match.group() for match in re.finditer(pattern, source_text)}
+                hint = (
+                    ". Copy this exact source substring as a JSON string: "
+                    + json.dumps(next(iter(spellings)), ensure_ascii=True)
+                    if len(spellings) == 1 else ""
+                )
                 raise ValueError(
-                    f"candidate surface {candidate.surface!r} is not an exact source substring"
+                    f"candidate surface {candidate.surface!r} is not an exact source substring{hint}"
                 )
             previous = seen.get(candidate.surface)
             if previous is not None and previous != candidate.lookup_form:
