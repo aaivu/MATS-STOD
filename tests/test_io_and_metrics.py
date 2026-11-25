@@ -9,7 +9,13 @@ import pytest
 
 from mats_stod.evaluation.metrics import paired_bootstrap, score_corpus, score_document
 from mats_stod.evaluation.report import render_report, write_report
-from mats_stod.io.parallel import discover_translation_inputs, load_pair_dir, load_parallel
+from mats_stod.io.parallel import (
+    CorpusLayoutError,
+    corpus_document_ids,
+    discover_translation_inputs,
+    load_pair_dir,
+    load_parallel,
+)
 from mats_stod.io.runs import RunDir
 from mats_stod.io.split import SplitError, create_split, select
 
@@ -120,6 +126,27 @@ def test_translation_max_docs_counts_valid_folders(tmp_path):
 def test_translation_discovery_rejects_nonpositive_limits(tmp_path, limit):
     with pytest.raises(ValueError, match="at least 1"):
         discover_translation_inputs(tmp_path, "si", "ta", max_docs=limit)
+
+
+def test_language_folders_handle_missing_and_ambiguous_references(tmp_path):
+    sinhala = tmp_path / "Sinhala"
+    tamil = tmp_path / "Tamil"
+    sinhala.mkdir()
+    tamil.mkdir()
+    (sinhala / "notice.txt").write_text("සිංහල", encoding="utf-8")
+    (sinhala / "unpaired.si").write_text("ආයුබෝවන්", encoding="utf-8")
+    (tamil / "notice.txt").write_text("தமிழ்", encoding="utf-8")
+
+    assert corpus_document_ids(tmp_path) == ["notice", "unpaired"]
+    assert [pair.doc_id for pair in load_parallel(tmp_path, "si", "ta")] == ["notice"]
+    pair, = discover_translation_inputs(tmp_path, "si", "ta", doc_ids=["unpaired"]).pairs
+    assert pair.doc_id == "unpaired" and not pair.has_reference
+    discovery = discover_translation_inputs(tmp_path, "ta", "si")
+    assert [item.doc_id for item in discovery.skipped] == ["unpaired"]
+
+    (tamil / "notice(T).ta").write_text("தமிழ்", encoding="utf-8")
+    with pytest.raises(CorpusLayoutError, match="ambiguous ta files for 'notice'"):
+        discover_translation_inputs(tmp_path, "si", "ta")
 
 
 # -- split ----------------------------------------------------------------

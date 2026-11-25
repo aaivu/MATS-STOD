@@ -27,8 +27,10 @@ from .evaluation.runner import (
 from .evaluation.terminology import aggregate_terminology_scores
 from .io.env import credential_status, load_env_file
 from .io.parallel import (
+    CorpusLayoutError,
     DocPair,
     TranslationDiscovery,
+    corpus_document_ids,
     discover_translation_inputs,
     load_parallel,
     load_source_file,
@@ -89,8 +91,7 @@ def _load_docs(
     doc_ids = None
     split_path = Path(settings.paths.split_file)
     if portion != "all" and split_path.exists():
-        available = [p.name for p in sorted(Path(root).iterdir()) if p.is_dir()]
-        doc_ids = select(available, split_path, portion)
+        doc_ids = select(corpus_document_ids(Path(root)), split_path, portion)
     pairs = load_parallel(
         root,
         settings.langs.source,
@@ -184,11 +185,11 @@ def _translation_discovery(
         raise typer.BadParameter(f"parallel data path is not a directory: {root}")
 
     doc_ids = None
+    available = corpus_document_ids(root) if doc_id is not None or portion != "all" else []
     if doc_id is not None:
-        available = {path.name for path in root.iterdir() if path.is_dir()}
         if doc_id not in available:
             raise typer.BadParameter(
-                f"document folder {doc_id!r} not found under {root}", param_hint="--doc-id"
+                f"document {doc_id!r} not found under {root}", param_hint="--doc-id"
             )
         doc_ids = [doc_id]
     split_path = Path(settings.paths.split_file)
@@ -197,7 +198,6 @@ def _translation_discovery(
             raise typer.BadParameter(
                 f"split file not found: {split_path}. Create it with `mats-stod make-split`."
             )
-        available = [path.name for path in sorted(root.iterdir()) if path.is_dir()]
         selected_ids = select(available, split_path, portion)
         if doc_id is not None and doc_id not in selected_ids:
             raise typer.BadParameter(
@@ -218,7 +218,8 @@ def _translation_discovery(
         reasons = "; ".join(
             f"{item.doc_id}: {item.reason}" for item in discovery.skipped
         )
-        detail = f" Skipped folders: {reasons}" if reasons else ""
+        label = "documents" if discovery.uses_language_folders else "folders"
+        detail = f" Skipped {label}: {reasons}" if reasons else ""
         raise typer.BadParameter(
             f"no usable {settings.langs.source} source documents under {root}.{detail}"
         )
@@ -232,10 +233,12 @@ def _print_translation_discovery(settings: Settings, discovery: TranslationDisco
         f"{settings.langs.target_name}"
     )
     typer.echo(f"Input directory: {discovery.root}")
-    typer.echo(f"Discovered folders: {discovery.discovered_count}")
-    typer.echo(f"Valid document folders: {discovery.valid_count}")
+    label = "documents" if discovery.uses_language_folders else "folders"
+    valid_label = "documents" if discovery.uses_language_folders else "document folders"
+    typer.echo(f"Discovered {label}: {discovery.discovered_count}")
+    typer.echo(f"Valid {valid_label}: {discovery.valid_count}")
     typer.echo(f"Selected for translation: {len(discovery.pairs)}")
-    typer.echo(f"Skipped folders: {len(discovery.skipped)}")
+    typer.echo(f"Skipped {label}: {len(discovery.skipped)}")
     for item in discovery.skipped:
         typer.echo(f"  - {item.doc_id}: {item.reason}", err=True)
 
@@ -364,9 +367,7 @@ def translate(
     experiment: list[str] | None = typer.Option(None, "--experiment"),
     data: str | None = typer.Option(None, "--data", help="Parallel data directory."),
     input_file: Path | None = typer.Option(None, "--input", help="Standalone source text file."),
-    doc_id: str | None = typer.Option(
-        None, "--doc-id", help="Select one document folder by name within --data."
-    ),
+    doc_id: str | None = typer.Option(None, "--doc-id", help="Select one document by ID."),
     portion: str | None = typer.Option(None, "--portion", help="Dataset split (default: all)."),
     source: str | None = typer.Option(None, "--source"),
     target: str | None = typer.Option(None, "--target"),
@@ -414,6 +415,7 @@ def translate(
         }
         input_summary = {
             "input_directory": str(discovery.root),
+            "uses_language_folders": discovery.uses_language_folders,
             "discovered_folders": discovery.discovered_count,
             "valid_folders": discovery.valid_count,
             "selected_folders": len(pairs),
@@ -735,9 +737,9 @@ def make_split(
     root = Path(data or settings.paths.parallel)
     if not root.exists():
         root = Path(settings.paths.samples)
-    doc_ids = [p.name for p in sorted(root.iterdir()) if p.is_dir()]
     split = create_split(
-        doc_ids, settings.paths.split_file, dev_fraction, settings.seed, overwrite
+        corpus_document_ids(root), settings.paths.split_file, dev_fraction, settings.seed,
+        overwrite,
     )
     typer.echo(json.dumps(split, ensure_ascii=False, indent=2))
 
@@ -893,7 +895,8 @@ def main() -> None:  # pragma: no cover
             err=True,
         )
         raise SystemExit(2) from None
-    except (PairwiseCallBudgetError, CheckpointCompatibilityError, RunConfigurationError,
+    except (CorpusLayoutError, PairwiseCallBudgetError, CheckpointCompatibilityError,
+            RunConfigurationError,
             BaselineConfigurationError) as exc:
         typer.echo(f"\nRun stopped: {exc}", err=True)
         raise SystemExit(2) from None

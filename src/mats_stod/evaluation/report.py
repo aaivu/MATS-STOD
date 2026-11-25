@@ -186,14 +186,15 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         ]:
             lines.append("\nCorpus evaluation: unavailable — no reference files\n")
         lines.append("\n## Translation inputs\n")
+        label = "documents" if input_summary.get("uses_language_folders") else "folders"
         if "input_file" in input_summary:
             input_rows = [["input file", input_summary["input_file"]]]
         else:
             input_rows = [
                 ["input directory", input_summary["input_directory"]],
-                ["discovered folders", input_summary["discovered_folders"]],
-                ["valid folders", input_summary["valid_folders"]],
-                ["selected folders", input_summary["selected_folders"]],
+                [f"discovered {label}", input_summary["discovered_folders"]],
+                [f"valid {label}", input_summary["valid_folders"]],
+                [f"selected {label}", input_summary["selected_folders"]],
             ]
         lines.append(
             _table(
@@ -208,10 +209,10 @@ def render_report(results: dict[str, Any], settings: Settings) -> str:
         )
         skipped = input_summary.get("skipped_folders") or []
         if skipped:
-            lines.append("\nSkipped folders:\n")
+            lines.append(f"\nSkipped {label}:\n")
             lines.append(
                 _table(
-                    ["folder", "reason"],
+                    ["document" if label == "documents" else "folder", "reason"],
                     [[item["doc_id"], item["reason"]] for item in skipped],
                 )
             )

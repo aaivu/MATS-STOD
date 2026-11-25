@@ -57,6 +57,43 @@ def test_translate_selects_specific_document(workspace, tmp_path):
     assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
 
 
+@pytest.mark.parametrize("source,target", [("si", "ta"), ("ta", "si")])
+def test_single_llm_translates_pairs_from_language_folders(workspace, tmp_path, source, target):
+    root = tmp_path / "parallel"
+    sinhala = root / "Sinhala_Arranged"
+    tamil = root / "Tamil_Arranged"
+    for folder in (sinhala, tamil):
+        folder.mkdir(parents=True)
+
+    expected = {
+        "letters_1000_arranged": {"si": "පළමු ලිපිය.", "ta": "முதல் கடிதம்."},
+        "notice_02": {"si": "දෙවන ලිපිය.", "ta": "இரண்டாவது கடிதம்."},
+    }
+    for folder, lang, name in (
+        (sinhala, "si", "Letters(s)_1000_arranged.txt"),
+        (tamil, "ta", "Letters(T)_1000_arranged.txt"),
+    ):
+        (folder / name).write_text(expected["letters_1000_arranged"][lang], encoding="utf-8")
+        (folder / "notice_02.txt").write_text(expected["notice_02"][lang], encoding="utf-8")
+
+    result = run(
+        "translate", "--config", str(workspace), "--data", str(root),
+        "--experiment", "configs/experiments/single_llm_document.yaml",
+        "--source", source, "--target", target, "--run-id", "language-folders",
+    )
+
+    assert "Selected for translation: 2" in result.output
+    run_dir = tmp_path / "runs" / "language-folders"
+    payload = json.loads((run_dir / "results.json").read_text())
+    assert payload["corpus"]["n_docs"] == 2
+    assert payload["calls"]["calls"] == 2
+    assert set(payload["calls"]["by_purpose"]) == {"translation"}
+    for doc_id, texts in expected.items():
+        doc = run_dir / "documents" / doc_id
+        saved = json.loads((doc / "evaluation_input.json").read_text())
+        assert (saved["source"], saved["reference"]) == (texts[source], texts[target])
+
+
 @pytest.mark.parametrize("condition", ["independent_blocks", "connected_blocks"])
 def test_block_translation_keeps_blank_line_boundaries(workspace, tmp_path, condition):
     from mats_stod.terminology.glossary import GlossaryStore

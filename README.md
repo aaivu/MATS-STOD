@@ -482,11 +482,19 @@ To measure translation quality using only the LLM, send each complete source
 document in one translation request:
 
 ```bash
-uv run mats-stod translate --experiment configs/experiments/single_llm_document.yaml --source si --target ta --portion test
+uv run mats-stod translate --experiment configs/experiments/single_llm_document.yaml --data data/parallel --source si --target ta --portion all
 ```
 
 For Tamil to Sinhala, use `--source ta --target si`. Add `--max-docs 1` for a
-one-document check, or `--portion all` to translate every input document.
+one-document check.
+
+`--data` accepts a directory with `Sinhala/` and `Tamil/` subfolders or
+`Sinhala_Arranged/` and `Tamil_Arranged/`. Files are paired by their filename
+stem, ignoring case and the language markers `(s)` and `(T)`. For example,
+`Letters(s)_1000_arranged.txt` and `Letters(T)_1000_arranged.txt` both use the
+document ID `letters_1000_arranged`. Use that ID with `--doc-id` to translate
+just that document. A source file without a matching reference is still
+translated. The one-folder-per-document layout is also supported.
 
 This condition bypasses segmentation, graph construction, terminology and
 memory extraction. It reuses the formal translation prompt, newline masking,

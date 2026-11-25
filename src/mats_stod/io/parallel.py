@@ -1,9 +1,8 @@
 """Load aligned pairs and source-only translation inputs.
 
-The corpus is a directory per document. Strict evaluation loading requires one
-Sinhala file and one Tamil file. Translation discovery requires only the file
-for the selected source language and attaches the other file as an optional
-reference when it exists.
+The corpus can group files by document or by language. Strict evaluation
+loading requires both languages. Translation discovery requires only the
+selected source and attaches the other file as an optional reference.
 """
 
 from __future__ import annotations
@@ -20,6 +19,14 @@ from .text import read_text
 #: `source.txt`/`reference.txt` is the layout named in the build prompt;
 #: `<name>.si`/`<name>.ta` follows GRAFT's corpus layout.
 _LANG_SUFFIXES = ("si", "ta", "en")
+_LANGUAGE_FOLDERS = {
+    "si": ("sinhala", "sinhala_arranged"),
+    "ta": ("tamil", "tamil_arranged"),
+}
+
+
+class CorpusLayoutError(ValueError):
+    """Document files cannot be matched unambiguously."""
 
 
 @dataclass
@@ -66,7 +73,7 @@ class DocPair:
 
 @dataclass(frozen=True)
 class SkippedDocument:
-    """A directory that could not supply a source for the selected direction."""
+    """A document that could not supply a source for the selected direction."""
 
     doc_id: str
     reason: str
@@ -81,6 +88,7 @@ class TranslationDiscovery:
     valid_count: int
     pairs: list[DocPair]
     skipped: list[SkippedDocument] = field(default_factory=list)
+    uses_language_folders: bool = False
 
 
 def load_source_file(path: Path, source_lang: str, target_lang: str) -> DocPair:
@@ -151,6 +159,71 @@ def _find_lang_files(pair_dir: Path) -> dict[str, Path]:
                     found.setdefault(lang, path)
                     break
     return found
+
+
+def _corpus_entries(root: Path) -> dict[str, Path | dict[str, Path]]:
+    directories = [path for path in root.iterdir() if path.is_dir()]
+    language_folders = {
+        lang: [path for path in directories if path.name.casefold() in names]
+        for lang, names in _LANGUAGE_FOLDERS.items()
+    }
+    if not all(language_folders.values()):
+        return {path.name: path for path in directories}
+
+    folders: dict[str, Path] = {}
+    for lang, matches in language_folders.items():
+        if len(matches) > 1:
+            names = ", ".join(sorted(path.name for path in matches))
+            raise CorpusLayoutError(f"multiple {lang} language folders under {root}: {names}")
+        folders[lang] = matches[0]
+
+    entries: dict[str, Path | dict[str, Path]] = {
+        path.name: path for path in directories if path not in folders.values()
+    }
+    directory_ids = {doc_id.casefold() for doc_id in entries}
+    files_by_id: dict[str, dict[str, Path]] = {}
+    for lang, folder in folders.items():
+        marker = "s" if lang == "si" else "t"
+        for path in sorted(folder.iterdir()):
+            if path.name.startswith(".") or not path.is_file():
+                continue
+            if path.suffix.lower() not in {".txt", f".{lang}"}:
+                continue
+            stem = path.stem.casefold()
+            doc_id = re.sub(rf"\s*\({marker}\)(?=[_\s-]|$)", "", stem).strip()
+            if doc_id in {"", ".", ".."}:
+                raise CorpusLayoutError(f"missing document name in {path}")
+            if doc_id in directory_ids:
+                raise CorpusLayoutError(f"document {doc_id!r} exists as a folder and file {path}")
+            files = files_by_id.setdefault(doc_id, {})
+            if lang in files:
+                raise CorpusLayoutError(
+                    f"ambiguous {lang} files for {doc_id!r}: {files[lang]} and {path}"
+                )
+            files[lang] = path
+    entries.update(files_by_id)
+    return entries
+
+
+def corpus_document_ids(root: Path) -> list[str]:
+    """List document IDs for selection and split creation in either layout."""
+    return sorted(_corpus_entries(root))
+
+
+def _load_file_pair(
+    doc_id: str, files: dict[str, Path], source_lang: str, target_lang: str,
+) -> DocPair:
+    source = files[source_lang]
+    reference = files.get(target_lang)
+    return DocPair(
+        doc_id=doc_id,
+        source_lang=source_lang,
+        target_lang=target_lang,
+        source_text=read_text(source),
+        reference_text=read_text(reference) if reference is not None else None,
+        source_path=source,
+        reference_path=reference,
+    )
 
 
 def load_pair_dir(pair_dir: Path, directions: list[tuple[str, str]]) -> list[DocPair]:
@@ -252,8 +325,8 @@ def discover_translation_inputs(
 ) -> TranslationDiscovery:
     """Discover source documents and optional references for translation.
 
-    Every candidate directory is inspected before ``max_docs`` is applied, so
-    the limit always counts usable source documents rather than raw folders.
+    Every candidate document is inspected before ``max_docs`` is applied, so
+    the limit always counts usable source documents.
     """
     if max_docs is not None and max_docs < 1:
         raise ValueError("max_docs must be at least 1")
@@ -265,27 +338,36 @@ def discover_translation_inputs(
         raise NotADirectoryError(f"parallel data path is not a directory: {root_path}")
 
     wanted = set(doc_ids) if doc_ids is not None else None
-    directories = [
-        path
-        for path in sorted(root_path.iterdir())
-        if path.is_dir() and (wanted is None or path.name in wanted)
-    ]
+    entries = _corpus_entries(root_path)
+    selected_ids = sorted(entries.keys() if wanted is None else entries.keys() & wanted)
     valid: list[DocPair] = []
     skipped: list[SkippedDocument] = []
-    for pair_dir in directories:
-        pair, reason = _load_translation_dir(pair_dir, source_lang, target_lang)
-        if pair is None:
-            skipped.append(SkippedDocument(pair_dir.name, reason or "unusable input"))
+    for doc_id in selected_ids:
+        entry = entries[doc_id]
+        if isinstance(entry, Path):
+            pair, reason = _load_translation_dir(entry, source_lang, target_lang)
+            if pair is None:
+                skipped.append(SkippedDocument(doc_id, reason or "unusable input"))
+                continue
+        elif source_lang not in entry:
+            skipped.append(SkippedDocument(doc_id, f"no {source_lang} source file"))
+            continue
         else:
-            valid.append(pair)
+            try:
+                pair = _load_file_pair(doc_id, entry, source_lang, target_lang)
+            except (OSError, ValueError) as exc:
+                skipped.append(SkippedDocument(doc_id, str(exc)))
+                continue
+        valid.append(pair)
 
     selected = valid[:max_docs] if max_docs is not None else valid
     return TranslationDiscovery(
         root=root_path,
-        discovered_count=len(directories),
+        discovered_count=len(selected_ids),
         valid_count=len(valid),
         pairs=selected,
         skipped=skipped,
+        uses_language_folders=any(isinstance(entry, dict) for entry in entries.values()),
     )
 
 
@@ -296,9 +378,9 @@ def load_parallel(
     doc_ids: list[str] | None = None,
     max_docs: int | None = None,
 ) -> list[DocPair]:
-    """Load every pair directory under `root` for one direction.
+    """Load every complete document pair under `root` for one direction.
 
-    Ordering is by directory name so that `--max-docs 3` selects the same three
+    Ordering is by document ID so that `--max-docs 3` selects the same three
     documents on every run.
     """
     root_path = Path(root)
@@ -306,10 +388,13 @@ def load_parallel(
         raise FileNotFoundError(f"parallel data directory not found: {root_path}")
 
     pairs: list[DocPair] = []
-    for pair_dir in sorted(p for p in root_path.iterdir() if p.is_dir()):
-        if doc_ids is not None and pair_dir.name not in doc_ids:
+    for doc_id, entry in sorted(_corpus_entries(root_path).items()):
+        if doc_ids is not None and doc_id not in doc_ids:
             continue
-        pairs.extend(load_pair_dir(pair_dir, [(source_lang, target_lang)]))
+        if isinstance(entry, Path):
+            pairs.extend(load_pair_dir(entry, [(source_lang, target_lang)]))
+        elif source_lang in entry and target_lang in entry:
+            pairs.append(_load_file_pair(doc_id, entry, source_lang, target_lang))
 
     if max_docs is not None:
         pairs = pairs[:max_docs]
