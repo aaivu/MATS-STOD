@@ -64,6 +64,7 @@ class CachedLLM:
         trace_context: dict[str, Any] | None = None,
         **params: Any,
     ) -> LLMResponse:
+        params = {**self.provider.request_defaults(), **params}
         trace = self.trace
         call_id = None
         if trace is not None:
@@ -147,6 +148,7 @@ class CachedLLM:
         """
         if self.cache is None:
             return False
+        params = {**self.provider.request_defaults(), **params}
         key = cache_key(self.provider.provider, self.provider.model, messages, schema, params)
         return self.cache.get(key) is not None
 
@@ -155,6 +157,7 @@ class CachedLLM:
     ) -> None:
         """Do not let a schema-invalid cached response prevent checkpoint recovery."""
         if self.cache is not None:
+            params = {**self.provider.request_defaults(), **params}
             self.cache.discard(cache_key(
                 self.provider.provider, self.provider.model, messages, schema, params,
             ))

@@ -257,10 +257,11 @@ def _build_memory_app(
     llm: CachedLLM,
     glossary: GlossaryStore | None = None,
 ):
-    """Terminology prepass, then the reading-order translate → memory loop."""
+    """Run terminology before reading-order translation, with memory for GRAFT."""
     builder = StateGraph(_TranslationState)
     segments = {s.seg_id: s for s in graph.segments}
-    agent = MemoryAgent(settings, llm)
+    condition = settings.translation.condition
+    agent = MemoryAgent(settings, llm) if settings.translation.uses_graph_memory else None
     terminology_agent: TerminologyAgent | None = None
     if settings.terminology.enabled:
         glossary = glossary or GlossaryStore.from_settings(settings)
@@ -278,24 +279,28 @@ def _build_memory_app(
 
     def translation_node(sid):
         def run(state):
-            memories = {k: MemoryRecord.model_validate(v)
-                        for k, v in state["memories"].items()}
-            context, audit = merge_memories(graph.parents(sid), segments, memories)
+            if agent is None:
+                context = ContextBlock(text="", empty_reason=condition)
+            else:
+                memories = {k: MemoryRecord.model_validate(v)
+                            for k, v in state["memories"].items()}
+                context, audit = merge_memories(graph.parents(sid), segments, memories)
             terminology = None
             if settings.terminology.enabled:
                 raw = state["terminology"].get(sid)
                 if raw is None:
                     raise RuntimeError(f"Cannot translate {sid}: terminology prepass is incomplete")
                 terminology = TerminologyRecord.model_validate(raw)
-            record = translator.translate_segment(
-                segments[sid], context, "graft_baseline", terminology
-            )
-            return {"records": {sid: record.model_dump(mode="json")},
-                    "memory_contexts": {sid: audit}}
+            record = translator.translate_segment(segments[sid], context, condition, terminology)
+            update = {"records": {sid: record.model_dump(mode="json")}}
+            if agent is not None:
+                update["memory_contexts"] = {sid: audit}
+            return update
         return run
 
     def memory_node(sid):
         def run(state):
+            assert agent is not None
             record = TranslationRecord.model_validate(state["records"][sid])
             memory = agent.extract(segments[sid], record)
             return {"memories": {sid: memory.model_dump(mode="json")}}
@@ -318,10 +323,12 @@ def _build_memory_app(
         sid = segment.seg_id
         trans, mem = f"translate_{segment.order}", f"memory_{segment.order}"
         builder.add_node(trans, translation_node(sid))
-        builder.add_node(mem, memory_node(sid))
         builder.add_edge(previous, trans)
-        builder.add_edge(trans, mem)
-        previous = mem
+        previous = trans
+        if agent is not None:
+            builder.add_node(mem, memory_node(sid))
+            builder.add_edge(trans, mem)
+            previous = mem
     builder.add_edge(previous, END)
     return builder
 
@@ -364,24 +371,32 @@ def translate_document(
         return translate_whole_document(pair, settings, llm, evaluate=evaluate)
     if checkpointer is None:
         raise ValueError("Graph translation requires a checkpointer")
-    terminology_active = (
-        settings.translation.condition == "graft_baseline" and settings.terminology.enabled
-    )
+    condition = settings.translation.condition
+    uses_memory = settings.translation.uses_graph_memory
+    terminology_pipeline = uses_memory or condition == "independent_blocks"
+    terminology_active = terminology_pipeline and settings.terminology.enabled
     glossary = _load_document_glossary(pair, settings, llm, active=terminology_active)
-    if llm.trace is not None and settings.translation.condition == "dag_raw_context":
+    if llm.trace is not None and not uses_memory:
+        reason = "independent block translation" if condition == "independent_blocks" else (
+            "raw-context translation"
+        )
         llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
-                               reason="raw-context translation")
+                               reason=reason)
     prompt_versions = [
         settings.segmentation.prompt_version,
         settings.graph.prompt_version,
         settings.translation.prompt_version,
         settings.memory.prompt_version,
     ]
+    if condition == "independent_blocks":
+        prompt_versions = [settings.translation.prompt_version]
+    elif condition == "connected_blocks":
+        prompt_versions.remove(settings.segmentation.prompt_version)
     if terminology_active:
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
     checkpoint_settings = settings.model_dump(mode="json")
-    if settings.segmentation.effective_input_unit == "sentence":
+    if settings.segmentation_input_unit == "sentence":
         # Sentence mode has the same execution contract as pre-section runs.
         del checkpoint_settings["segmentation"]["input_unit"]
     fingerprint = _fingerprint({
@@ -416,7 +431,7 @@ def translate_document(
             if terminology_active:
                 llm.trace.record_stage("terminology_extraction", "skipped", doc_id=pair.doc_id,
                                        reason="no segments")
-            if settings.translation.condition == "graft_baseline":
+            if uses_memory:
                 llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
                                        reason="no segments")
             llm.trace.record_stage("translation", "skipped", doc_id=pair.doc_id,
@@ -461,11 +476,11 @@ def translate_document(
                 if segment.seg_id in reused_ids:
                     llm.trace.reuse_stage(stage, pair.doc_id, segment.seg_id)
 
-    segments_by_id = {s.seg_id: s for s in ordered}
-    translator = Translator(settings, llm)
-    if settings.translation.condition == "graft_baseline":
+    if terminology_pipeline:
         builder = _build_memory_app(doc.graph, settings, llm, glossary)
     else:
+        segments_by_id = {s.seg_id: s for s in ordered}
+        translator = Translator(settings, llm)
         builder = _build_graph_app(doc.graph, segments_by_id, settings, translator)
     app = builder.compile(checkpointer=checkpointer)
 
@@ -547,7 +562,7 @@ def write_document_artifacts(
     base.mkdir(parents=True, exist_ok=True)
     run.write_json(f"documents/{result.doc_id}/segments.json", result.segments)
     run.write_json(f"documents/{result.doc_id}/records.json", result.records)
-    if result.strategy == "graft_baseline":
+    if run.settings.translation.uses_graph_memory:
         run.write_json(f"documents/{result.doc_id}/memories.json", result.memories)
         run.write_json(f"documents/{result.doc_id}/memory_contexts.json", result.memory_contexts)
     if result.terminology:
@@ -581,7 +596,7 @@ def write_document_artifacts(
             "segments": "segments.json", "records": "records.json",
             "translation": "translation.txt", "stats": "stats.json",
         }
-        if result.strategy == "graft_baseline":
+        if run.settings.translation.uses_graph_memory:
             artifacts.update(memories="memories.json", memory_contexts="memory_contexts.json")
         if result.terminology:
             artifacts["terminology"] = "terminology.json"

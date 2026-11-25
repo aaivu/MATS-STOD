@@ -51,19 +51,33 @@ class BaselineConfigurationError(ValueError):
 
 def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> DocumentGraph:
     """Segment one document and build its discourse graph."""
-    if settings.translation.condition == "graft_baseline" and (
+    if settings.translation.uses_graph_memory and (
         settings.graph.max_parents > 0 or settings.graph.max_pair_distance is not None
         or settings.graph.transitive_reduction
     ):
         raise BaselineConfigurationError(
-            "graft_baseline requires max_parents: 0, max_pair_distance: null, "
+            f"{settings.translation.condition} requires max_parents: 0, max_pair_distance: null, "
             "transitive_reduction: false. Choose dag_raw_context for graph ablations."
         )
     seg = segment_document(pair, settings, llm)
+    if settings.translation.condition == "independent_blocks":
+        graph = DiscourseGraph(doc_id=pair.doc_id, segments=seg.segments)
+        return DocumentGraph(
+            doc_id=pair.doc_id,
+            direction=pair.direction,
+            source_lang=pair.source_lang,
+            graph=graph,
+            stats={
+                **graph_stats(graph),
+                "segmenter": seg.stats["segmenter"],
+                "input_unit": seg.stats["input_unit"],
+                "n_input_units": seg.stats["n_input_units"],
+            },
+        )
     inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
     structural = []
-    if settings.translation.condition != "graft_baseline":
+    if not settings.translation.uses_graph_memory:
         with llm.audit_stage("structural_edges", doc_id=pair.doc_id) as audit:
             structural = infer_structural_edges(seg.document, seg.segments)
             audit.update(n_edges=len(structural))

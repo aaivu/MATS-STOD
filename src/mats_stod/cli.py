@@ -427,7 +427,7 @@ def translate(
     )
     with trace_workflow(
         run, llm, "translate", document_ids=[pair.doc_id for pair in pairs],
-        segmentation_input_unit=None if direct else settings.segmentation.effective_input_unit,
+        segmentation_input_unit=None if direct else settings.segmentation_input_unit,
         **input_selection,
     ) as trace:
         if settings.evaluation.llm_judge_enabled:
@@ -509,7 +509,8 @@ def translate(
             for flag in r["flags"]
         ]
         terminology_active = (
-            settings.translation.condition in {"graft_baseline", "single_llm_document"}
+            (settings.translation.uses_graph_memory
+             or settings.translation.condition in {"single_llm_document", "independent_blocks"})
             and settings.terminology.enabled
         )
         write_report(
@@ -618,7 +619,7 @@ def segment(
 
     with trace_workflow(
         run, llm, "segment", document_ids=[pair.doc_id for pair in pairs],
-        segmentation_input_unit=settings.segmentation.effective_input_unit, **input_selection,
+        segmentation_input_unit=settings.segmentation_input_unit, **input_selection,
     ):
         extra = run_segmentation(pairs, settings, llm, run)
         write_report(run, settings, [], None, llm.ledger, extra=extra)
@@ -655,7 +656,7 @@ def build_graph(
 
     with trace_workflow(
         run, llm, "build-graph", document_ids=[pair.doc_id for pair in pairs],
-        segmentation_input_unit=settings.segmentation.effective_input_unit, **input_selection,
+        segmentation_input_unit=settings.segmentation_input_unit, **input_selection,
     ):
         extra = run_graph_build(pairs, settings, llm, run)
         write_report(run, settings, [], None, llm.ledger, extra=extra)

@@ -60,7 +60,8 @@ class Translator:
             context_block=context.text,
             segment=source_text,
             linebreak_token=LINEBREAK_TOKEN,
-            context_mode=self.settings.translation.condition,
+            context_mode=("graft_baseline" if self.settings.translation.uses_graph_memory
+                          else self.settings.translation.condition),
             terminology_block=(
                 json.dumps(terminology_payload, ensure_ascii=False, sort_keys=True)
                 if terminology_payload
@@ -185,7 +186,10 @@ class Translator:
         last_text = ""
         tokens_in = tokens_out = 0
         cached = False
-        strict = self.settings.translation.condition in {"graft_baseline", "single_llm_document"}
+        condition = self.settings.translation.condition
+        strict_segment = (self.settings.translation.uses_graph_memory
+                          or condition == "independent_blocks")
+        strict = strict_segment or condition == "single_llm_document"
 
         for attempt in range(attempts):
             body = prompt
@@ -195,9 +199,9 @@ class Translator:
                     + '\n\nYour previous answer could not be parsed. Return only a JSON '
                     'object of the form {"translation": "..."}.'
                 )
-            if self.settings.translation.condition == "graft_baseline":
+            if strict_segment:
                 check_request_capacity(body, self.settings.llm.max_output_tokens, self.settings)
-            elif self.settings.translation.condition == "single_llm_document":
+            elif condition == "single_llm_document":
                 estimated = estimate_tokens(
                     body, self.settings.translation.chars_per_token_estimate
                 ) + self.settings.llm.max_output_tokens
@@ -220,7 +224,7 @@ class Translator:
             tokens_out += response.tokens_out
             cached = response.cached if attempt == 0 else cached and response.cached
             last_text = response.text
-            if self.settings.translation.condition == "single_llm_document" and any(
+            if condition == "single_llm_document" and any(
                 marker in str(response.raw.get("finish_reason", "")).upper()
                 for marker in ("MAX_TOKENS", "LENGTH")
             ):
