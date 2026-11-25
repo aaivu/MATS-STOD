@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from mats_stod.cli import app
 from mats_stod.config import LLMSettings, Settings
 from mats_stod.llm.base import Message
+from mats_stod.llm.factory import build_llm
 from mats_stod.llm.openai_compat import OpenAICompatClient
 
 
@@ -94,6 +95,27 @@ def test_general_model_keeps_chat_probe(server):
     assert endpoint == "chat"
     assert request["messages"] == [{"role": "user", "content": "Reply with the single word: ok"}]
     assert request["max_tokens"] == 128
+    assert "extra_body" not in request
+
+
+def test_openai_thinking_override_is_sent_and_uses_a_separate_cache_entry(server, tmp_path):
+    settings = Settings(llm=LLMSettings(
+        provider="openai_compat", cache_path=str(tmp_path / "llm.sqlite"),
+    ))
+    messages = [Message("user", "Reply yes")]
+    default = build_llm(settings)
+    default.complete(messages)
+    assert "openai_enable_thinking" not in settings.model_dump()["llm"]
+
+    settings.llm.openai_enable_thinking = False
+    configured = build_llm(settings)
+    assert not configured.is_cached(messages)
+    configured.complete(messages)
+    assert server.calls[-1][1]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert configured.complete(messages).cached
+    assert len(server.calls) == 2
+    configured.discard_invalid(messages)
+    assert not configured.is_cached(messages)
 
 
 def test_explicit_probe_handles_served_alias(server):

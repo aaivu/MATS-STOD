@@ -39,6 +39,10 @@ class OpenAICompatClient(LLMClient):
         self.settings = settings
         self.model = settings.model
 
+    def request_defaults(self) -> dict[str, Any]:
+        enabled = self.settings.openai_enable_thinking
+        return {"enable_thinking": enabled} if enabled is not None else {}
+
     def complete(
         self,
         messages: list[Message],
@@ -55,6 +59,9 @@ class OpenAICompatClient(LLMClient):
             kwargs["response_format"] = {"type": "json_object"}
         if params.get("stop"):
             kwargs["stop"] = list(params["stop"])
+        enable_thinking = params.get("enable_thinking", self.settings.openai_enable_thinking)
+        if enable_thinking is not None:
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
 
         return self._request(kwargs)
 

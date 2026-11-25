@@ -1,0 +1,10 @@
+run_name: server_aligned_letter_no_thinking
+llm:
+  openai_enable_thinking: false
+  max_output_tokens: 6144
+segmentation:
+  decision_max_tokens: 256
+graph:
+  decision_max_tokens: 256
+translation:
+  condition: graft_baseline

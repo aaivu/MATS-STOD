@@ -50,6 +50,10 @@ class LLMClient(ABC):
     model: str = "unknown"
     provider: str = "unknown"
 
+    def request_defaults(self) -> dict[str, Any]:
+        """Provider options to include in each traced and cached request."""
+        return {}
+
     @abstractmethod
     def complete(
         self,

@@ -13,7 +13,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .schemas import EDGE_TYPES
 
@@ -57,12 +64,21 @@ class LLMSettings(BaseModel):
     #: max_output_tokens. None leaves the model's default; 0 disables it.
     #: Call sites may override per call.
     thinking_budget: int | None = None
+    openai_enable_thinking: bool | None = None
     cache_path: str = ".cache/llm_cache.sqlite"
     use_cache: bool = True
     # Vertex specifics; values normally come from the environment, these are
     # only fallbacks so a config can pin a project for reproducibility.
     project: str | None = None
     location: str = "us-central1"
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        values = handler(self)
+        if self.openai_enable_thinking is None:
+            # Keep checkpoints and saved configs compatible when the option is unset.
+            values.pop("openai_enable_thinking", None)
+        return values
 
 
 class SentenceSplitSettings(BaseModel):
@@ -171,7 +187,8 @@ class ProtectSettings(BaseModel):
 
 class TranslationSettings(BaseModel):
     condition: Literal[
-        "graft_baseline", "dag_raw_context", "single_llm_document"
+        "graft_baseline", "dag_raw_context", "single_llm_document", "independent_blocks",
+        "connected_blocks",
     ] = "graft_baseline"
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
@@ -189,6 +206,14 @@ class TranslationSettings(BaseModel):
     #: Whole-document requests fail above this estimated input + output budget.
     request_token_limit: int = Field(default=32000, gt=0)
     protect: ProtectSettings = Field(default_factory=ProtectSettings)
+
+    @property
+    def keeps_blank_line_blocks(self) -> bool:
+        return self.condition in {"independent_blocks", "connected_blocks"}
+
+    @property
+    def uses_graph_memory(self) -> bool:
+        return self.condition in {"graft_baseline", "connected_blocks"}
 
 
 class MemorySettings(BaseModel):
@@ -285,6 +310,12 @@ class Settings(BaseModel):
     terminology: TerminologySettings = Field(default_factory=TerminologySettings)
     evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
     paths: PathSettings = Field(default_factory=PathSettings)
+
+    @property
+    def segmentation_input_unit(self) -> Literal["sentence", "blank_line"]:
+        if self.translation.keeps_blank_line_blocks:
+            return "blank_line"
+        return self.segmentation.effective_input_unit
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.model_dump(mode="json"), sort_keys=True, allow_unicode=True)

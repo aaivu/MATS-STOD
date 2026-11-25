@@ -57,6 +57,102 @@ def test_translate_selects_specific_document(workspace, tmp_path):
     assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
 
 
+@pytest.mark.parametrize("source,target", [("si", "ta"), ("ta", "si")])
+def test_single_llm_translates_pairs_from_language_folders(workspace, tmp_path, source, target):
+    root = tmp_path / "parallel"
+    sinhala = root / "Sinhala_Arranged"
+    tamil = root / "Tamil_Arranged"
+    for folder in (sinhala, tamil):
+        folder.mkdir(parents=True)
+
+    expected = {
+        "letters_1000_arranged": {"si": "පළමු ලිපිය.", "ta": "முதல் கடிதம்."},
+        "notice_02": {"si": "දෙවන ලිපිය.", "ta": "இரண்டாவது கடிதம்."},
+    }
+    for folder, lang, name in (
+        (sinhala, "si", "Letters(s)_1000_arranged.txt"),
+        (tamil, "ta", "Letters(T)_1000_arranged.txt"),
+    ):
+        (folder / name).write_text(expected["letters_1000_arranged"][lang], encoding="utf-8")
+        (folder / "notice_02.txt").write_text(expected["notice_02"][lang], encoding="utf-8")
+
+    result = run(
+        "translate", "--config", str(workspace), "--data", str(root),
+        "--experiment", "configs/experiments/single_llm_document.yaml",
+        "--source", source, "--target", target, "--run-id", "language-folders",
+    )
+
+    assert "Selected for translation: 2" in result.output
+    run_dir = tmp_path / "runs" / "language-folders"
+    payload = json.loads((run_dir / "results.json").read_text())
+    assert payload["corpus"]["n_docs"] == 2
+    assert payload["calls"]["calls"] == 2
+    assert set(payload["calls"]["by_purpose"]) == {"translation"}
+    for doc_id, texts in expected.items():
+        doc = run_dir / "documents" / doc_id
+        saved = json.loads((doc / "evaluation_input.json").read_text())
+        assert (saved["source"], saved["reference"]) == (texts[source], texts[target])
+
+
+@pytest.mark.parametrize("condition", ["independent_blocks", "connected_blocks"])
+def test_block_translation_keeps_blank_line_boundaries(workspace, tmp_path, condition):
+    from mats_stod.terminology.glossary import GlossaryStore
+
+    glossary = GlossaryStore.load("data/glossaries/dummy_government.si-ta.json")
+    term = glossary.data.entries[0].terms["si"].preferred
+    blocks = ["Sender\nOffice", term, "Closing"]
+    source = f"{blocks[0]}\n \t\n{blocks[1]}\n\n\n{blocks[2]}"
+    pair = tmp_path / "parallel" / "letter"
+    pair.mkdir(parents=True)
+    (pair / "si.txt").write_text(source, encoding="utf-8")
+    (pair / "ta.txt").write_text("Reference", encoding="utf-8")
+    glossary_config = tmp_path / "glossary.yaml"
+    glossary_config.write_text(
+        "terminology:\n  glossary_path: data/glossaries/dummy_government.si-ta.json\n",
+        encoding="utf-8",
+    )
+
+    run(
+        "translate", "--config", str(workspace), "--data", str(pair.parent),
+        "--experiment", "configs/experiments/terminology_e1_python_scan.yaml",
+        "--experiment", str(glossary_config),
+        "--experiment", f"configs/experiments/{condition}.yaml",
+        "--source", "si", "--target", "ta", "--run-id", "blocks",
+    )
+    batch = tmp_path / "runs" / "blocks"
+    document = batch / "documents" / "letter"
+    graph = json.loads((document / "graph.json").read_text())
+    assert [part["text"] for part in graph["segments"]] == blocks
+    assert (document / "translation.txt").read_text() == source + "\n"
+    trace = json.loads((batch / "workflow_trace.json").read_text())
+    invocation, = trace["invocations"]
+    assert invocation["segmentation_input_unit"] == "blank_line"
+    calls = trace["prompt_calls"]
+    translations = [call for call in calls if call["purpose"] == "translation"]
+    assert len(translations) == 3
+    assert translations[1]["glossary_pairs_in_prompt"]
+    records = json.loads((document / "records.json").read_text())
+    if condition == "connected_blocks":
+        first, second, third = [part["seg_id"] for part in graph["segments"]]
+        assert [(edge["src"], edge["dst"]) for edge in graph["edges"]] == [
+            (first, second), (second, third),
+        ]
+        assert [record["context_seg_ids"] for record in records] == [[], [first], [second]]
+        assert "structured memory from direct predecessors" in records[1]["metadata"]["prompt"]
+        assert sorted(call["purpose"] for call in calls) == [
+            "edge_inference", *(["memory_extraction"] * 3), *(["translation"] * 3),
+        ]
+        assert (document / "memories.json").exists()
+    else:
+        assert graph["edges"] == []
+        assert all(record["context_seg_ids"] == [] for record in records)
+        assert [call["purpose"] for call in calls] == ["translation"] * 3
+        assert not (document / "memories.json").exists()
+    report = json.loads((batch / "results.json").read_text())
+    assert report["terminology_method"] == "python_scan"
+    assert report["documents"][0]["doc_id"] == "letter"
+
+
 def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_path, monkeypatch):
     from collections import Counter
 
