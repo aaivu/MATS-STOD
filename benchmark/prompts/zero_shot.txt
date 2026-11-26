@@ -1,0 +1,16 @@
+# Translation Guidelines
+
+## Tone
+Formal and official, as used in Sri Lankan government documents.
+
+## Style
+Official administrative register. Keep the original structure: headings, numbering, dates, reference numbers and figures.
+
+## Target Audience
+{tgt_lang}-speaking citizens and public officers in Sri Lanka.
+
+# Document Text
+{source}
+
+# Instruction
+Translate the document text from {src_lang} into {tgt_lang}. Ensure that your translation closely adheres to the provided translation guidelines, including the tone, style, and target audience, for consistency and accuracy. Maintain the original meaning as much as possible. Produce only the {tgt_lang} translation, without any explanation.
