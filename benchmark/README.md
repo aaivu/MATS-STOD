@@ -90,12 +90,39 @@ Each model gets `benchmark/results/<model>/<model>.xlsx` with 4 sheets:
 
 | sheet | columns |
 |---|---|
-| `zero_shot_si-ta` | Document ID · **Sinhala** · **Tamil** (reference) · **Translated Tamil** · chrF++ · BLEU · [xCOMET-lite] · [COMET] · finish_reason · tokens_in · tokens_out · latency_s · error |
+| `zero_shot_si-ta` | Document ID · **Sinhala** · **Tamil** (reference) · **Translated Tamil** · chrF++ · BLEU · [xCOMET-lite] · [COMET] · *request details (below)* · Error |
 | `zero_shot_ta-si` | Document ID · **Tamil** · **Sinhala** (reference) · **Translated Sinhala** · … |
 | `few_shot_si-ta` | same as `zero_shot_si-ta` |
 | `few_shot_ta-si` | same as `zero_shot_ta-si` |
 
-Re-running one prompt/direction replaces only that sheet. `summary.csv` holds one row per sheet with corpus chrF++, corpus BLEU, mean chrF++, mean xCOMET/COMET, failed and truncated counts, and token totals. Use it to compare models and prompts.
+Request details, one row per document:
+
+| column | meaning |
+|---|---|
+| Status | `ok` / `failed` / `truncated` (hit max tokens) / `empty` (model returned nothing) |
+| Finish reason | as reported by the server (`stop`, `length`, `error`) |
+| Latency (s) | time for the successful request |
+| Total time incl. retries (s) | from first attempt to success, including retry waits |
+| Attempts | 1 = no retry |
+| Input / Output / Total tokens | from the server's `usage` field |
+| Reasoning tokens | should be 0; non-zero means thinking was not suppressed |
+| Output tokens/s | generation speed for that request |
+| Max tokens | output cap used |
+| Source / Reference / Translation chars | text lengths |
+| Length ratio | translation chars ÷ reference chars; far from 1.0 suggests truncation, omission or added text |
+| Requested at (UTC) | when the request was sent |
+| From cache | `yes` if this run reused an earlier translation; timings and tokens are then from the original request |
+
+Every sheet has filters on the header row, so you can sort by score or latency, or filter by Status.
+
+Re-running one prompt/direction replaces only that sheet. `summary.csv` holds one row per sheet. Use it to compare models and prompts. It contains:
+- **Scores:** corpus chrF++ and BLEU, mean chrF++, mean xCOMET/COMET.
+- **Counts:** ok, failed, truncated, empty, and from cache.
+- **Time:** total, mean, median, p95 and max latency, plus run wall-clock time and mean output tokens/s.
+- **Tokens:** totals and per-document means, reasoning tokens, retries, and mean length ratio.
+- **Settings used:** workers, max tokens and temperature.
+
+Wall-clock time only reflects this run. If documents came from cache it's lower, so compare speed on full runs without cache, or use the latency columns.
 
 Metric settings match the main project: chrF++ (char order 6, word order 2), and BLEU with `tokenize=none`, because sacrebleu has no Sinhala/Tamil tokeniser. Report chrF++ as the primary metric. xCOMET/COMET are paragraph-level means, using the project's own code.
 

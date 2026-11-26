@@ -47,6 +47,7 @@ import yaml
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font
+from openpyxl.utils import get_column_letter
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parent
@@ -55,6 +56,41 @@ DIRECTIONS = ("si-ta", "ta-si")
 LANG = {"si": "Sinhala", "ta": "Tamil"}
 SHEET_ORDER = [f"{p}_{d}" for p in PROMPTS for d in DIRECTIONS]
 EXCEL_CELL_LIMIT = 32_000  # Excel's hard limit is 32,767 characters per cell
+
+# Per-request detail columns shown after the scores in every sheet.
+DETAIL_COLUMNS = [  # (header, row key)
+    ("Status", "status"),
+    ("Finish reason", "finish_reason"),
+    ("Latency (s)", "latency_s"),
+    ("Total time incl. retries (s)", "total_time_s"),
+    ("Attempts", "attempts"),
+    ("Input tokens", "tokens_in"),
+    ("Output tokens", "tokens_out"),
+    ("Total tokens", "tokens_total"),
+    ("Reasoning tokens", "reasoning_tokens"),
+    ("Output tokens/s", "output_tok_per_s"),
+    ("Max tokens", "max_tokens"),
+    ("Source chars", "src_chars"),
+    ("Reference chars", "ref_chars"),
+    ("Translation chars", "hyp_chars"),
+    ("Length ratio (translation/reference)", "length_ratio"),
+    ("Requested at (UTC)", "requested_at_utc"),
+    ("From cache", "from_cache"),
+]
+
+ROW_FIELDS = ("finish_reason", "latency_s", "total_time_s", "attempts", "tokens_in",
+              "tokens_out", "tokens_total", "reasoning_tokens", "output_tok_per_s",
+              "max_tokens", "requested_at_utc", "error")
+
+
+def status_of(rec: dict[str, Any]) -> str:
+    if rec.get("error"):
+        return "failed"
+    if rec.get("finish_reason") == "length":
+        return "truncated"
+    if not (rec.get("translation") or "").strip():
+        return "empty"
+    return "ok"
 
 # Same settings as the main pipeline (config.EvaluationSettings): chrF++ with
 # word order 2, and BLEU without a tokeniser, since sacrebleu has none for
@@ -235,26 +271,43 @@ def translate(client, cfg: dict[str, Any], prompt_text: str, retries: int = 3) -
     if cfg.get("disable_thinking", True):
         kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False},
                                 "reasoning_effort": "none"}
+    requested_at = datetime.now(UTC).isoformat(timespec="seconds")
+    first_start = time.perf_counter()
+    meta = {"requested_at_utc": requested_at, "max_tokens": kwargs["max_tokens"],
+            "temperature": kwargs["temperature"]}
     last: Exception | None = None
-    for attempt in range(retries):
+    for attempt in range(1, retries + 1):
         try:
             started = time.perf_counter()
             resp = client.chat.completions.create(**kwargs)
+            latency = time.perf_counter() - started
             usage = resp.usage
+            tokens_in = int(getattr(usage, "prompt_tokens", 0) or 0)
+            tokens_out = int(getattr(usage, "completion_tokens", 0) or 0)
+            details = getattr(usage, "completion_tokens_details", None)
             return {
+                **meta,
                 "raw_output": resp.choices[0].message.content or "",
                 "finish_reason": resp.choices[0].finish_reason,
-                "tokens_in": int(getattr(usage, "prompt_tokens", 0) or 0),
-                "tokens_out": int(getattr(usage, "completion_tokens", 0) or 0),
-                "latency_s": round(time.perf_counter() - started, 2),
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "tokens_total": tokens_in + tokens_out,
+                # Non-zero means the model still "thought" despite disable_thinking.
+                "reasoning_tokens": int(getattr(details, "reasoning_tokens", 0) or 0),
+                "latency_s": round(latency, 2),
+                "total_time_s": round(time.perf_counter() - first_start, 2),
+                "output_tok_per_s": round(tokens_out / latency, 2) if latency > 0 else None,
+                "attempts": attempt,
                 "error": "",
             }
         except Exception as exc:  # noqa: BLE001
             last = exc
-            if attempt < retries - 1:
-                time.sleep(2 ** (attempt + 1))
-    return {"raw_output": "", "finish_reason": "error", "tokens_in": 0, "tokens_out": 0,
-            "latency_s": 0.0, "error": str(last)[:500]}
+            if attempt < retries:
+                time.sleep(2 ** attempt)
+    return {**meta, "raw_output": "", "finish_reason": "error", "tokens_in": 0,
+            "tokens_out": 0, "tokens_total": 0, "reasoning_tokens": 0, "latency_s": None,
+            "total_time_s": round(time.perf_counter() - first_start, 2),
+            "output_tok_per_s": None, "attempts": retries, "error": str(last)[:500]}
 
 
 # ------------------------------------------------------------------- scoring
@@ -303,26 +356,28 @@ def write_sheet(xlsx: Path, sheet: str, direction: str, rows: list[dict[str, Any
                    if s in SHEET_ORDER and SHEET_ORDER.index(s) < SHEET_ORDER.index(sheet))
     ws = wb.create_sheet(sheet, index=position)
 
-    headers = (["Document ID", LANG[src], LANG[tgt], f"Translated {LANG[tgt]}", "chrF++", "BLEU"]
-               + [{"xcomet": "xCOMET-lite", "comet": "COMET"}[k] for k in learned]
-               + ["finish_reason", "tokens_in", "tokens_out", "latency_s", "error"])
-    ws.append(headers)
+    columns = (  # (header, row key, width)
+        [("Document ID", "doc_id", 22), (LANG[src], "source", 60), (LANG[tgt], "reference", 60),
+         (f"Translated {LANG[tgt]}", "translation", 60), ("chrF++", "chrf", 9),
+         ("BLEU", "bleu", 9)]
+        + [({"xcomet": "xCOMET-lite", "comet": "COMET"}[k], k, 12) for k in learned]
+        + [(header, key, 14) for header, key in DETAIL_COLUMNS]
+        + [("Error", "error", 40)]
+    )
+    ws.append([header for header, _, _ in columns])
     for cell in ws[1]:
         cell.font = Font(name="Arial", bold=True)
-    ws.freeze_panes = "A2"
+        cell.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.freeze_panes = "B2"
+    ws.auto_filter.ref = ws.dimensions
     wrap = Alignment(wrap_text=True, vertical="top")
     for r in rows:
-        ws.append([xl(v) for v in (
-            [r["doc_id"], r["source"], r["reference"], r["translation"], r["chrf"], r["bleu"]]
-            + [r.get(k) for k in learned]
-            + [r["finish_reason"], r["tokens_in"], r["tokens_out"], r["latency_s"], r["error"]]
-        )])
+        ws.append([xl(r.get(key)) for _, key, _ in columns])
     for row in ws.iter_rows(min_row=2, max_col=4):
         for cell in row:
             cell.alignment = wrap
-    for col, width in zip("ABCDEFGHIJKLM", [22, 60, 60, 60, 9, 9, 12, 12, 13, 10, 10, 10, 30],
-                          strict=True):
-        ws.column_dimensions[col].width = width
+    for idx, (_, _, width) in enumerate(columns, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
     xlsx.parent.mkdir(parents=True, exist_ok=True)
     wb.save(xlsx)
 
@@ -333,9 +388,14 @@ def update_summary(path: Path, sheet: str, record: dict[str, Any]) -> None:
         with path.open(encoding="utf-8", newline="") as f:
             rows = {r["sheet"]: r for r in csv.DictReader(f)}
     rows[sheet] = record
-    fields = ["sheet", "model", "model_id", "prompt", "direction", "n_docs", "n_failed",
-              "n_truncated", "corpus_chrf++", "corpus_bleu", "mean_chrf++", "mean_xcomet",
-              "mean_comet", "total_tokens_in", "total_tokens_out", "timestamp_utc"]
+    fields = ["sheet", "model", "model_id", "prompt", "direction", "n_docs", "n_ok",
+              "n_failed", "n_truncated", "n_empty", "n_from_cache", "corpus_chrf++",
+              "corpus_bleu", "mean_chrf++", "mean_xcomet", "mean_comet",
+              "total_latency_s", "mean_latency_s", "median_latency_s", "p95_latency_s",
+              "max_latency_s", "run_wall_clock_s", "mean_output_tok_per_s",
+              "total_tokens_in", "total_tokens_out", "total_tokens", "mean_tokens_in",
+              "mean_tokens_out", "total_reasoning_tokens", "total_retries",
+              "mean_length_ratio", "workers", "max_tokens", "temperature", "timestamp_utc"]
     with path.open("w", encoding="utf-8", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
@@ -364,8 +424,7 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
                 return {**cached, "_cached": True}
         if args.score_only:
             return {"doc_id": doc["doc_id"], "raw_output": "", "translation": "",
-                    "finish_reason": "missing", "tokens_in": 0, "tokens_out": 0,
-                    "latency_s": 0.0, "error": "no cached output (--score-only)"}
+                    "finish_reason": "missing", "error": "no cached output (--score-only)"}
         result = translate(client, cfg, prompt_text)
         record = {"doc_id": doc["doc_id"], "model": cfg["key"], "model_id": cfg["model"],
                   "prompt_version": prompt, "direction": direction, "prompt_sha": prompt_sha,
@@ -375,6 +434,7 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
         return record
 
     results: dict[str, dict[str, Any]] = {}
+    wall_start = time.perf_counter()
     with ThreadPoolExecutor(max_workers=1 if args.score_only else args.workers) as pool:
         futures = {pool.submit(work, d): d["doc_id"] for d in pairs}
         for n, fut in enumerate(as_completed(futures), start=1):
@@ -383,17 +443,24 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
             status = "cached" if rec.get("_cached") else (rec["error"] and "FAILED") or "ok"
             if rec.get("finish_reason") == "length":
                 status += " (TRUNCATED: raise max_tokens)"
-            print(f"[{n}/{len(pairs)}] {rec['doc_id']}: {status} {rec.get('latency_s', 0)}s",
-                  flush=True)
+            print(f"[{n}/{len(pairs)}] {rec['doc_id']}: {status} | "
+                  f"{rec.get('latency_s') or 0}s | in {rec.get('tokens_in') or 0} / "
+                  f"out {rec.get('tokens_out') or 0} tok", flush=True)
+    wall_clock = round(time.perf_counter() - wall_start, 2)
 
     rows = []
     for doc in pairs:  # keep corpus order, not completion order
         rec = results[doc["doc_id"]]
-        rows.append({"doc_id": doc["doc_id"], "source": doc[src], "reference": doc[tgt],
-                     "translation": rec["translation"],
-                     **doc_scores(rec["translation"], doc[tgt]),
-                     **{k: rec.get(k) for k in ("finish_reason", "tokens_in", "tokens_out",
-                                                "latency_s", "error")}})
+        hyp = rec.get("translation") or ""
+        row = {"doc_id": doc["doc_id"], "source": doc[src], "reference": doc[tgt],
+               "translation": hyp, **doc_scores(hyp, doc[tgt]),
+               **{k: rec.get(k) for k in ROW_FIELDS},
+               "status": status_of(rec), "from_cache": "yes" if rec.get("_cached") else "no",
+               "src_chars": len(doc[src]), "ref_chars": len(doc[tgt]), "hyp_chars": len(hyp),
+               "length_ratio": round(len(hyp) / len(doc[tgt]), 3) if doc[tgt] else None}
+        if row["tokens_total"] is None and row["tokens_in"] is not None:  # older cache files
+            row["tokens_total"] = (row["tokens_in"] or 0) + (row["tokens_out"] or 0)
+        rows.append(row)
 
     learned = [k for k in ("xcomet", "comet") if getattr(args, k)]
     for kind in learned:
@@ -409,19 +476,46 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
     write_sheet(xlsx, sheet, direction, rows, learned)
 
     hyps, refs = [r["translation"] for r in rows], [r["reference"] for r in rows]
-    mean = lambda xs: round(sum(xs) / len(xs), 4) if xs else ""  # noqa: E731
+    def mean(xs):
+        xs = [x for x in xs if x is not None]
+        return round(sum(xs) / len(xs), 4) if xs else ""
+
+    def total(key):
+        return sum(r.get(key) or 0 for r in rows)
+
+    latencies = sorted(r["latency_s"] for r in rows if r.get("latency_s") is not None)
+
+    def pct(q):
+        return latencies[min(int(q * len(latencies)), len(latencies) - 1)] if latencies else ""
+
+    count = {s: sum(1 for r in rows if r["status"] == s)
+             for s in ("ok", "failed", "truncated", "empty")}
     summary = {
         "sheet": sheet, "model": cfg["key"], "model_id": cfg["model"], "prompt": prompt,
-        "direction": direction, "n_docs": len(rows),
-        "n_failed": sum(1 for r in rows if r["error"]),
-        "n_truncated": sum(1 for r in rows if r["finish_reason"] == "length"),
+        "direction": direction, "n_docs": len(rows), "n_ok": count["ok"],
+        "n_failed": count["failed"], "n_truncated": count["truncated"],
+        "n_empty": count["empty"],
+        "n_from_cache": sum(1 for r in rows if r["from_cache"] == "yes"),
+        "total_latency_s": round(sum(latencies), 2), "mean_latency_s": mean(latencies),
+        "median_latency_s": pct(0.5), "p95_latency_s": pct(0.95),
+        "max_latency_s": latencies[-1] if latencies else "",
+        "run_wall_clock_s": wall_clock,
+        "mean_output_tok_per_s": mean([r.get("output_tok_per_s") for r in rows]),
+        "total_tokens": total("tokens_total"),
+        "mean_tokens_in": mean([r.get("tokens_in") for r in rows]),
+        "mean_tokens_out": mean([r.get("tokens_out") for r in rows]),
+        "total_reasoning_tokens": total("reasoning_tokens"),
+        "total_retries": sum(max((r.get("attempts") or 1) - 1, 0) for r in rows),
+        "mean_length_ratio": mean([r["length_ratio"] for r in rows]),
+        "workers": args.workers, "max_tokens": cfg.get("max_tokens"),
+        "temperature": cfg.get("temperature"),
         "corpus_chrf++": round(CHRF.corpus_score(hyps, [refs]).score, 2),
         "corpus_bleu": round(BLEU.corpus_score(hyps, [refs]).score, 2),
         "mean_chrf++": mean([r["chrf"] for r in rows]),
         "mean_xcomet": mean([r["xcomet"] for r in rows]) if "xcomet" in learned else "",
         "mean_comet": mean([r["comet"] for r in rows]) if "comet" in learned else "",
-        "total_tokens_in": sum(r["tokens_in"] or 0 for r in rows),
-        "total_tokens_out": sum(r["tokens_out"] or 0 for r in rows),
+        "total_tokens_in": total("tokens_in"),
+        "total_tokens_out": total("tokens_out"),
         "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     update_summary(results_dir / "summary.csv", sheet, summary)
@@ -429,6 +523,9 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
           + (f" | xCOMET {summary['mean_xcomet']}" if summary["mean_xcomet"] != "" else "")
           + (f" | COMET {summary['mean_comet']}" if summary["mean_comet"] != "" else "")
           + f" | failed {summary['n_failed']} | truncated {summary['n_truncated']}")
+    print(f"    time: wall {wall_clock}s, mean {summary['mean_latency_s']}s/doc, "
+          f"p95 {summary['p95_latency_s']}s | tokens: {summary['total_tokens_in']} in / "
+          f"{summary['total_tokens_out']} out")
     print(f"    sheet '{sheet}' written to {xlsx}")
 
 
