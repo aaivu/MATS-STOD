@@ -1,0 +1,10 @@
+{
+  "_note": "Exactly 5 Sinhala-Tamil pairs. Take them from documents OUTSIDE the 390 test files, so the benchmark does not leak test data. The same pairs are used for both directions (swapped for ta-si). Replace the placeholder text below.",
+  "examples": [
+    {"si": "REPLACE: Sinhala example 1", "ta": "REPLACE: Tamil example 1"},
+    {"si": "REPLACE: Sinhala example 2", "ta": "REPLACE: Tamil example 2"},
+    {"si": "REPLACE: Sinhala example 3", "ta": "REPLACE: Tamil example 3"},
+    {"si": "REPLACE: Sinhala example 4", "ta": "REPLACE: Tamil example 4"},
+    {"si": "REPLACE: Sinhala example 5", "ta": "REPLACE: Tamil example 5"}
+  ]
+}

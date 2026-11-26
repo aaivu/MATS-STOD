@@ -1,0 +1,6 @@
+# Corpus files and raw model outputs stay local.
+data/sinhala/*
+data/tamil/*
+!data/sinhala/.gitkeep
+!data/tamil/.gitkeep
+outputs/
