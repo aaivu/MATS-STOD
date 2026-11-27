@@ -78,11 +78,14 @@ Useful flags:
 |---|---|
 | `--limit N` | only the first N documents |
 | `--workers N` | parallel requests (default 4; raise for vLLM, use 1 for a single-slot llama.cpp server) |
-| `--max-tokens N` | output cap per document (default 4096 from models.yaml) |
+| `--max-tokens N` | output cap per document (defaults to the setting in models.yaml) |
 | `--score-only` | no LLM calls; rebuild the Excel/scores from the cache, e.g. to add `--xcomet` later |
+| `--retry-truncated` | send fresh requests only for matching cached translations with `finish_reason=length`, then rebuild the selected sheets |
 | `--overwrite` | ignore the cache and translate again |
 
 Runs **resume**: each translation is cached, so if a run stops, re-run the same command and only the missing documents are sent. Editing a prompt file or the examples changes the prompt hash, so the affected documents are translated again automatically.
+
+With `--retry-truncated`, rows without a matching cache entry are reported as missing. A regular run fills them.
 
 ## 4. Output
 
@@ -128,7 +131,7 @@ Metric settings match the main project: chrF++ (char order 6, word order 2), and
 
 ## 5. Things to check
 
-- **`finish_reason = length`** means the output was cut off: raise `--max-tokens`. The prompt and output together must fit the server's context window. The current llama.cpp Gemma deployment has 8192 tokens, so long documents in the **few-shot** run may not fit. Check `tokens_in` and the `error` column, and start the server with a larger context (`-c`) if needed.
+- **`finish_reason = length`** means the output was cut off. If output tokens reached the requested cap, raise `--max-tokens`. If input and output together reached the server's context limit, increase the server context (`-c` in llama.cpp) and check the context available per slot. Use `--retry-truncated` after adjusting the limit to retry matching cached truncations. If a retry fails or returns empty text, the original partial translation stays in the cache.
 - **Thinking models**: `disable_thinking: true` suppresses reasoning output. If translations come back empty with `finish_reason=length`, the server is still reasoning.
 - Excel cells hold at most 32,767 characters. Longer texts are truncated in the sheet only; the full text is always in `outputs/`.
 - Keep `temperature: 0.0` so that zero-shot and few-shot are compared under the same conditions.

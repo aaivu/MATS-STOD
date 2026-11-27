@@ -4,3 +4,5 @@ data/tamil/*
 !data/sinhala/.gitkeep
 !data/tamil/.gitkeep
 outputs/
+*.xlsx
+*.csv

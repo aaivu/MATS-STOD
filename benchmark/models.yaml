@@ -8,7 +8,7 @@
 
 defaults:
   temperature: 0.0
-  max_tokens: 4096        # output cap per document; raise if finish_reason=length
+  max_tokens: 16384 # output cap per document; raise if finish_reason=length
   timeout_s: 600
   # Sends chat_template_kwargs.enable_thinking=false + reasoning_effort=none,
   # same as the main pipeline's thinking_budget: 0. Servers that don't know
@@ -21,6 +21,15 @@ models:
   # The deployment already used in configs/server.yaml.
   gemma4-12b:
     model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
+
+  qwen3-14b:
+    model: "qwen3:14b-q4_K_M"
+  qwen3-8b:
+    model: "qwen3:8b-q4_K_M"
+  qwen3-4b:
+    model: "qwen3:4b-q4_K_M"
+  llama3.1-8b:
+    model: "llama3.1:8b"
 
   # Add each additional GPU deployment like this:
   # llama3-8b:

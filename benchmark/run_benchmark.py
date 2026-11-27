@@ -138,11 +138,11 @@ def safe_name(text: str) -> str:
 
 # ---------------------------------------------------------------------- data
 
-_LANG_MARKER = re.compile(r"\([sSTt]\)")
+_LANG_MARKER = re.compile(r"-\([sSTt]\)(?=-)|\([sSTt]\)")
 
 
 def match_key(stem: str) -> str:
-    """'Letters(S)_1161' and 'letters(T)_1161' -> same key (as arrange_parallel_corpus.py)."""
+    """Remove parenthesized language markers and any hyphen they duplicate."""
     return _LANG_MARKER.sub("", unicodedata.normalize("NFC", stem)).casefold().strip()
 
 
@@ -418,18 +418,26 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
         cache = cache_dir / f"{doc['doc_id']}.json"
         prompt_text = build_prompt(template, prompt, direction, doc[src], examples)
         prompt_sha = hashlib.sha256(prompt_text.encode()).hexdigest()[:16]
+        cached = None
         if cache.exists() and not args.overwrite:
-            cached = json.loads(cache.read_text(encoding="utf-8"))
-            if not cached.get("error") and cached.get("prompt_sha") == prompt_sha:
-                return {**cached, "_cached": True}
-        if args.score_only:
+            saved = json.loads(cache.read_text(encoding="utf-8"))
+            if saved.get("prompt_sha") == prompt_sha:
+                cached = saved
+        retry = args.retry_truncated and cached is not None and status_of(cached) == "truncated"
+        if cached is not None and not retry and (args.retry_truncated or not cached.get("error")):
+            return {**cached, "_cached": True}
+        if args.score_only or (args.retry_truncated and not retry):
+            mode = "--score-only" if args.score_only else "--retry-truncated"
             return {"doc_id": doc["doc_id"], "raw_output": "", "translation": "",
-                    "finish_reason": "missing", "error": "no cached output (--score-only)"}
+                    "finish_reason": "missing", "error": f"no matching cached output ({mode})"}
         result = translate(client, cfg, prompt_text)
         record = {"doc_id": doc["doc_id"], "model": cfg["key"], "model_id": cfg["model"],
                   "prompt_version": prompt, "direction": direction, "prompt_sha": prompt_sha,
                   "translation": clean_output(result["raw_output"], LANG[tgt]),
                   **result, "prompt": prompt_text}
+        if retry and (record["error"] or not record["translation"]):
+            return {**cached, "_cached": True,
+                    "_retry_error": record["error"] or "model returned empty output"}
         cache.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         return record
 
@@ -442,7 +450,9 @@ def run_one(args, cfg, client, pairs, prompt: str, direction: str,
             results[rec["doc_id"]] = rec
             status = "cached" if rec.get("_cached") else (rec["error"] and "FAILED") or "ok"
             if rec.get("finish_reason") == "length":
-                status += " (TRUNCATED: raise max_tokens)"
+                status += " (TRUNCATED)"
+            if rec.get("_retry_error"):
+                status += f" (retry failed: {rec['_retry_error']})"
             print(f"[{n}/{len(pairs)}] {rec['doc_id']}: {status} | "
                   f"{rec.get('latency_s') or 0}s | in {rec.get('tokens_in') or 0} / "
                   f"out {rec.get('tokens_out') or 0} tok", flush=True)
@@ -541,6 +551,8 @@ def main() -> int:
     p.add_argument("--workers", type=int, default=4, help="Parallel requests to the server")
     p.add_argument("--max-tokens", type=int, default=None, help="Override models.yaml max_tokens")
     p.add_argument("--overwrite", action="store_true", help="Ignore cached translations")
+    p.add_argument("--retry-truncated", action="store_true",
+                   help="Translate only matching cached entries with finish_reason=length")
     p.add_argument("--score-only", action="store_true",
                    help="No LLM calls; rebuild sheets/scores from cached outputs")
     p.add_argument("--xcomet", action="store_true", help="Add xCOMET-lite (needs --extra comet)")
@@ -548,6 +560,8 @@ def main() -> int:
     p.add_argument("--metric-gpus", type=int, default=0, help="GPUs for xCOMET/COMET (0 = CPU)")
     p.add_argument("--metric-batch-size", type=int, default=8)
     args = p.parse_args()
+    if args.retry_truncated and (args.overwrite or args.score_only):
+        p.error("--retry-truncated cannot be combined with --overwrite or --score-only")
     # Windows consoles default to cp1252; doc IDs may hold Sinhala/Tamil characters.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
