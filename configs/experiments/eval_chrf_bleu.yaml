@@ -1,0 +1,8 @@
+# Score with chrF++ and BLEU only. No neural metrics, no LLM judge.
+evaluation:
+  primary_metric: chrf++
+  chrf_enabled: true
+  bleu_enabled: true
+  comet_enabled: false
+  xcomet_enabled: false
+  llm_judge_enabled: false

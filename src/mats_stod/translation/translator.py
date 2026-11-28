@@ -17,7 +17,8 @@ from ..config import Settings
 from ..io.text import estimate_tokens
 from ..llm.base import LLMError, Message, ParseError, parse_json_response
 from ..llm.client import CachedLLM
-from ..prompts.registry import render
+from ..ner.models import NerRecord
+from ..prompts.registry import prompt_text, render
 from ..schemas import Segment, TranslationRecord
 from ..terminology.glossary import GlossaryStore
 from ..terminology.models import TerminologyRecord
@@ -50,10 +51,18 @@ class Translator:
         source_text: str,
         context: ContextBlock,
         terminology: TerminologyRecord | None = None,
+        ner: NerRecord | None = None,
     ) -> str:
         terminology_payload = terminology.prompt_payload() if terminology is not None else []
+        ner_payload = ner.prompt_payload() if ner is not None else []
+        version = self.settings.translation.prompt_version
+        if ner_payload and "ner_block" not in prompt_text(version):
+            raise ValueError(
+                f"Prompt {version} has no ner_block slot, so detected entities would be "
+                "silently dropped. Use translate/v1 or add the slot to this prompt."
+            )
         return render(
-            self.settings.translation.prompt_version,
+            version,
             source_lang=self.settings.langs.source_name,
             target_lang=self.settings.langs.target_name,
             domain_note=self.settings.translation.domain_note,
@@ -66,6 +75,9 @@ class Translator:
                 if terminology_payload
                 else ""
             ),
+            ner_block=(
+                json.dumps(ner_payload, ensure_ascii=False) if ner_payload else ""
+            ),
         )
 
     def translate_segment(
@@ -74,6 +86,7 @@ class Translator:
         context: ContextBlock,
         strategy_name: str,
         terminology: TerminologyRecord | None = None,
+        ner: NerRecord | None = None,
     ) -> TranslationRecord:
         # Newlines inside the segment (paragraph breaks, letter-header lines,
         # list rows) survive as literal characters up to this point, but a
@@ -86,7 +99,7 @@ class Translator:
             "translation", doc_id=segment.doc_id, seg_id=segment.seg_id,
             context_seg_ids=list(context.seg_ids),
         ) as audit:
-            prompt = self.build_prompt(source, context, terminology)
+            prompt = self.build_prompt(source, context, terminology, ner)
             call_context: dict[str, Any] = {
                 "doc_id": segment.doc_id, "seg_id": segment.seg_id,
                 "prompt_version": self.settings.translation.prompt_version,
@@ -146,6 +159,7 @@ class Translator:
                     else []
                 ),
                 "terminology_pairs": approved_pairs,
+                "ner_entities": ner.prompt_payload() if ner is not None else [],
                 "prompt": prompt,
             },
         )

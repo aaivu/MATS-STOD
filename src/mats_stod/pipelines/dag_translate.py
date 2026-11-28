@@ -33,6 +33,7 @@ from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..io.workflow_trace import WorkflowTrace
 from ..llm.client import CachedLLM
+from ..ner import NerAgent, NerRecord, build_tagger
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
@@ -83,6 +84,37 @@ class DocumentTranslation:
     terminology: list[TerminologyRecord] = field(default_factory=list)
     glossary_snapshot: dict[str, Any] | None = None
     terminology_evaluation: dict[str, Any] | None = None
+    ner: list[NerRecord] = field(default_factory=list)
+
+def _ner_stats(ner_records: list[NerRecord], settings: Settings) -> dict[str, Any]:
+    by_type: dict[str, int] = {}
+    for record in ner_records:
+        for entity in record.entities:
+            by_type[entity.label] = by_type.get(entity.label, 0) + 1
+    return {
+        "ner_enabled": settings.ner.enabled,
+        "n_ner_entities": sum(by_type.values()),
+        "n_ner_segments_with_entities": sum(1 for r in ner_records if r.entities),
+        "ner_entity_types": dict(sorted(by_type.items())),
+        "ner_latency_s": round(sum(r.latency_s for r in ner_records), 6),
+    }
+
+
+def _extract_entities(
+    pair: DocPair, ordered: list[Segment], agent: NerAgent, llm: CachedLLM,
+) -> dict[str, NerRecord]:
+    """Step 3: tag every segment before translation. Local and deterministic,
+    so it is simply recomputed on resume rather than checkpointed."""
+    records: dict[str, NerRecord] = {}
+    for segment in ordered:
+        record = agent.extract(segment)
+        records[segment.seg_id] = record
+        if llm.trace is not None:
+            llm.trace.record_stage(
+                "ner_extraction", "completed", doc_id=pair.doc_id, seg_id=segment.seg_id,
+                entities=record.prompt_payload(), latency_s=record.latency_s,
+            )
+    return records
 
 
 def _translation_stats(
@@ -211,6 +243,7 @@ def _make_node(
     segments_by_id: dict[str, Segment],
     settings: Settings,
     translator: Translator,
+    ner: NerRecord | None = None,
 ):
     def node(state: _TranslationState) -> dict[str, Any]:
         records = {sid: TranslationRecord.model_validate(r) for sid, r in state["records"].items()}
@@ -218,7 +251,9 @@ def _make_node(
         if missing:
             raise RuntimeError(f"Cannot translate {seg_id}: missing dependency records {missing}")
         context = build_dag_context(context_ids, segments_by_id, records, settings)
-        record = translator.translate_segment(segments_by_id[seg_id], context, STRATEGY_NAME)
+        extra = {"ner": ner} if ner is not None else {}
+        record = translator.translate_segment(segments_by_id[seg_id], context, STRATEGY_NAME,
+                                              **extra)
         return {"records": {seg_id: record.model_dump(mode="json")}}
 
     return node
@@ -229,6 +264,7 @@ def _build_graph_app(
     segments_by_id: dict[str, Segment],
     settings: Settings,
     translator: Translator,
+    ner_records: dict[str, NerRecord] | None = None,
 ):
     """A LangGraph StateGraph with one node per segment, wired from `graph`'s edges."""
     builder = StateGraph(_TranslationState)
@@ -237,7 +273,8 @@ def _build_graph_app(
 
     for seg_id, parent_ids in parents_of.items():
         context_ids = graph.ancestors(seg_id, settings.translation.dag_context_depth)
-        node = _make_node(seg_id, parent_ids, context_ids, segments_by_id, settings, translator)
+        node = _make_node(seg_id, parent_ids, context_ids, segments_by_id, settings, translator,
+                          (ner_records or {}).get(seg_id))
         builder.add_node(seg_id, node)
 
     for seg_id, parent_ids in parents_of.items():
@@ -256,6 +293,7 @@ def _build_memory_app(
     settings: Settings,
     llm: CachedLLM,
     glossary: GlossaryStore | None = None,
+    ner_records: dict[str, NerRecord] | None = None
 ):
     """Terminology prepass, then the reading-order translate → memory loop."""
     builder = StateGraph(_TranslationState)
@@ -288,7 +326,8 @@ def _build_memory_app(
                     raise RuntimeError(f"Cannot translate {sid}: terminology prepass is incomplete")
                 terminology = TerminologyRecord.model_validate(raw)
             record = translator.translate_segment(
-                segments[sid], context, "graft_baseline", terminology
+                segments[sid], context, "graft_baseline", terminology,
+                ner=(ner_records or {}).get(sid),
             )
             return {"records": {sid: record.model_dump(mode="json")},
                     "memory_contexts": {sid: audit}}
@@ -361,9 +400,12 @@ def translate_document(
 ) -> DocumentTranslation:
     """Translate directly or build and execute the selected graph condition."""
     if settings.translation.condition == "single_llm_document":
+        if settings.ner.enabled:
+            raise ValueError("NER is only wired into the graph translation conditions")
         return translate_whole_document(pair, settings, llm, evaluate=evaluate)
     if checkpointer is None:
         raise ValueError("Graph translation requires a checkpointer")
+    ner_agent = NerAgent(settings, build_tagger(settings)) if settings.ner.enabled else None
     terminology_active = (
         settings.translation.condition == "graft_baseline" and settings.terminology.enabled
     )
@@ -384,12 +426,16 @@ def translate_document(
     if settings.segmentation.effective_input_unit == "sentence":
         # Sentence mode has the same execution contract as pre-section runs.
         del checkpoint_settings["segmentation"]["input_unit"]
+    if not settings.ner.enabled:
+        # NER off has the same execution contract as pre-NER runs.
+        del checkpoint_settings["ner"]
     fingerprint = _fingerprint({
         "execution_version": 5,
         "source": pair.source_text,
         "settings": checkpoint_settings,
         "prompts": {v: prompt_text(v) for v in prompt_versions},
         "glossary_hash": glossary.content_hash if glossary is not None else None,
+        **({"ner_model": ner_agent.tagger.fingerprint} if ner_agent is not None else {}),
         "provider": llm.provider.provider,
         "model": llm.model,
     })
@@ -442,6 +488,7 @@ def translate_document(
                 "terminology_resolution_methods": {},
                 "terminology_source_term_kinds": {},
                 "terminology_latency_s": 0.0,
+                **_ner_stats([], settings),
             },
             glossary_snapshot=glossary.snapshot() if glossary is not None else None,
         )
@@ -461,12 +508,14 @@ def translate_document(
                 if segment.seg_id in reused_ids:
                     llm.trace.reuse_stage(stage, pair.doc_id, segment.seg_id)
 
+    ner_records = (_extract_entities(pair, ordered, ner_agent, llm)
+                if ner_agent is not None else {})
     segments_by_id = {s.seg_id: s for s in ordered}
     translator = Translator(settings, llm)
     if settings.translation.condition == "graft_baseline":
-        builder = _build_memory_app(doc.graph, settings, llm, glossary)
+        builder = _build_memory_app(doc.graph, settings, llm, glossary, ner_records)
     else:
-        builder = _build_graph_app(doc.graph, segments_by_id, settings, translator)
+        builder = _build_graph_app(doc.graph, segments_by_id, settings, translator, ner_records)
     app = builder.compile(checkpointer=checkpointer)
 
     config = {
@@ -497,6 +546,8 @@ def translate_document(
         if s.seg_id in final_state.get("terminology", {})
     ]
     stats = _translation_stats(records, terminology_records, settings)
+    ner_list = [ner_records[s.seg_id] for s in ordered if s.seg_id in ner_records]
+    stats.update(_ner_stats(ner_list, settings))
 
     terminology_evaluation = None
     if glossary is not None and evaluate:
@@ -536,6 +587,7 @@ def translate_document(
         terminology=terminology_records,
         glossary_snapshot=glossary.snapshot() if glossary is not None else None,
         terminology_evaluation=terminology_evaluation,
+        ner=ner_list,
     )
 
 
@@ -552,6 +604,8 @@ def write_document_artifacts(
         run.write_json(f"documents/{result.doc_id}/memory_contexts.json", result.memory_contexts)
     if result.terminology:
         run.write_json(f"documents/{result.doc_id}/terminology.json", result.terminology)
+    if result.ner:
+        run.write_json(f"documents/{result.doc_id}/ner.json", result.ner)
     if result.terminology_evaluation is not None:
         run.write_json(
             f"documents/{result.doc_id}/terminology_evaluation.json",
@@ -581,6 +635,8 @@ def write_document_artifacts(
             "segments": "segments.json", "records": "records.json",
             "translation": "translation.txt", "stats": "stats.json",
         }
+        if result.ner:
+            artifacts["ner"] = "ner.json"
         if result.strategy == "graft_baseline":
             artifacts.update(memories="memories.json", memory_contexts="memory_contexts.json")
         if result.terminology:

@@ -1127,6 +1127,10 @@ comet = [
 gemini = [
     { name = "google-genai" },
 ]
+ner = [
+    { name = "torch" },
+    { name = "transformers" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -1151,10 +1155,12 @@ requires-dist = [
     { name = "sacrebleu", specifier = ">=2.4" },
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "setuptools", marker = "extra == 'comet'", specifier = "<81" },
+    { name = "torch", marker = "extra == 'ner'", specifier = ">=2.0" },
+    { name = "transformers", marker = "extra == 'ner'", specifier = ">=4.40" },
     { name = "typer", specifier = ">=0.12" },
     { name = "unbabel-comet", marker = "extra == 'comet'", specifier = ">=2.2.7" },
 ]
-provides-extras = ["gemini", "openai", "comet"]
+provides-extras = ["gemini", "openai", "comet", "ner"]
 
 [package.metadata.requires-dev]
 dev = [

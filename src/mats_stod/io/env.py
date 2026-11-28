@@ -27,6 +27,7 @@ ALLOWED = (
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "LLM_API_KEY",
+    "MATS_STOD_NER_MODEL",
 )
 
 

@@ -26,6 +26,11 @@ comet = [
     "setuptools<81",
     "unbabel-comet>=2.2.7",
 ]
+# Named-entity recognition with a local fine-tuned XLM-R model.
+ner = [
+    "transformers>=4.40",
+    "torch>=2.0",
+]
 
 [project.scripts]
 # main() wraps app() so expected conditions, such as a dry run finding

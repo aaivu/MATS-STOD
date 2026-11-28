@@ -51,10 +51,11 @@ class OpenAICompatClient(LLMClient):
             "temperature": params.get("temperature", self.settings.temperature),
             "max_tokens": params.get("max_output_tokens", self.settings.max_output_tokens),
         }
+        if params.get("thinking_budget", self.settings.thinking_budget) == 0:            # new
+            # Ask the server's chat template to skip reasoning.                        # new
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}  # new
         if schema is not None:
             kwargs["response_format"] = {"type": "json_object"}
-        if params.get("stop"):
-            kwargs["stop"] = list(params["stop"])
 
         return self._request(kwargs)
 
