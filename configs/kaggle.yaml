@@ -1,0 +1,17 @@
+# Use a model served from a Kaggle notebook (kaggle/serve_model.ipynb).
+# The notebook prints OPENAI_BASE_URL and OPENAI_API_KEY for your .env;
+# see docs/kaggle-model.md. Pick the model with --model, matching the
+# notebook's MODEL (an Ollama tag), e.g. --model gemma4:e4b.
+run_name: kaggle
+llm:
+  provider: openai_compat
+  model: gemma4:e4b
+  max_output_tokens: 4096
+  # A Kaggle T4 is several times slower than the university GPU, and each
+  # request also crosses the tunnel, so allow long documents more time.
+  timeout_s: 600
+  # Stops reasoning models (Qwen3, Gemma) spending the output budget on
+  # hidden thinking; models without reasoning ignore it.
+  thinking_budget: 0
+  # Keep cached responses so a rerun after a session ends skips finished calls.
+  use_cache: true
