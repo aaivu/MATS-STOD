@@ -30,6 +30,8 @@ models:
     model: "qwen3:4b-q4_K_M"
   llama3.1-8b:
     model: "llama3.1:8b"
+  translategemma-12b:
+   model : "google/translategemma-12b-it"
 
   # Add each additional GPU deployment like this:
   # llama3-8b:

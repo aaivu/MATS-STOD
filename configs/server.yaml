@@ -7,7 +7,14 @@ run_name: server_model_smoke_test
 llm:
   provider: openai_compat
   model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
-  max_output_tokens: 4096
+  # This deployment reasons by default and returns the chain-of-thought in a
+  # separate reasoning_content field, spending the whole max_output_tokens
+  # budget before ever answering. thinking_budget: 0 asks openai_compat to
+  # suppress it, but that is not airtight for every paragraph, so the cap is
+  # raised from 4096 for headroom (the server's context window is 8192; a
+  # single paragraph's prompt is small, so this still leaves plenty of room).
+  max_output_tokens: 6144
+  thinking_budget: 0
   # Avoid reusing cached results while checking a new deployment.
   use_cache: false
 translation:

@@ -138,12 +138,22 @@ def safe_name(text: str) -> str:
 
 # ---------------------------------------------------------------------- data
 
-_LANG_MARKER = re.compile(r"-\([sSTt]\)(?=-)|\([sSTt]\)")
+# Language markers, all case-insensitive, so Sinhala and Tamil names reduce to
+# the same key:
+#   Letters(T)_1395_aligned  -> letters_1395      "(S)"/"(T)" anywhere
+#   DOC-L-545-T_aligned      -> doc-l-545         "-S"/"-T" (or _S/_T) at the end
+#   OL-12-7-006t_aligned     -> ol-12-7-006       "s"/"t" right after the final digits
+_ALIGNED_SUFFIX = re.compile(r"[-_ .]aligned$")
+_LANG_MARKER = re.compile(r"-\([st]\)(?=-)|\([st]\)")
+_TRAILING_MARKER = re.compile(r"(?:[-_ ][st]|(?<=\d)[st])$")
 
 
 def match_key(stem: str) -> str:
-    """Remove parenthesized language markers and any hyphen they duplicate."""
-    return _LANG_MARKER.sub("", unicodedata.normalize("NFC", stem)).casefold().strip()
+    """Reduce a file name to a key shared by its Sinhala and Tamil versions."""
+    key = unicodedata.normalize("NFC", stem).casefold().strip()
+    key = _ALIGNED_SUFFIX.sub("", key)
+    key = _LANG_MARKER.sub("", key)
+    return _TRAILING_MARKER.sub("", key).strip(" -_")
 
 
 def read_text(path: Path) -> str:

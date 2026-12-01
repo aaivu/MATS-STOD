@@ -161,7 +161,7 @@ Check the resulting configuration with `show-config --config configs/server.yaml
 | HTTP 404 | Check the API base path and that the service supports chat completions. |
 | Model not found | Use the exact served ID; a deployment may expose an alias rather than the underlying model name. |
 | `response_format` rejected | Translation requests use `response_format={"type":"json_object"}`. Confirm the server supports this option before adapting the provider. |
-| Empty output / reasoning only | Check the model's reasoning settings. The current compatibility provider does not forward `thinking_budget` to the server. |
+| Empty output, `finish_reason: length`, full `max_output_tokens` spent | The model is reasoning and returning it in a separate `reasoning_content` field instead of `content`, which this guard reports as the output token limit. Set `llm.thinking_budget: 0`; `openai_compat` then sends `chat_template_kwargs.enable_thinking: false` and `reasoning_effort: "none"` to suppress it. A server that does not recognise these fields ignores them, so this is safe to leave set. |
 
 The compatibility client uses `llm.timeout_s` for each request and controls
 retries through `llm.max_retries`, with the SDK's additional retries disabled.

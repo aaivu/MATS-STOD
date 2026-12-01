@@ -55,6 +55,20 @@ class OpenAICompatClient(LLMClient):
             kwargs["response_format"] = {"type": "json_object"}
         if params.get("stop"):
             kwargs["stop"] = list(params["stop"])
+        # Mirrors Gemini's thinking_budget convention (None = model default,
+        # 0 = no reasoning). Some servers (observed: llama.cpp serving a
+        # reasoning-tuned Gemma build) return chain-of-thought in a separate
+        # reasoning_content field and spend the entire max_tokens budget on
+        # it, leaving `content` empty and finish_reason="length" even on a
+        # short document. These extra_body keys are the two conventions
+        # observed to suppress that; a server that does not recognise them
+        # ignores the unknown fields.
+        budget = params.get("thinking_budget", self.settings.thinking_budget)
+        if budget == 0:
+            kwargs["extra_body"] = {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": "none",
+            }
 
         return self._request(kwargs)
 

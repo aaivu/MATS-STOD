@@ -37,7 +37,12 @@ Add every deployed model to [models.yaml](models.yaml). The `model` value must b
 ## 2. Put the data in
 
 - Copy the Sinhala files into `benchmark/data/sinhala/` and the Tamil files into `benchmark/data/tamil/`.
-- Files are paired by name, ignoring the `(S)`/`(T)` marker and letter case. For example, `Letters(S)_1161.txt` pairs with `letters(T)_1161.txt`. At start-up the script reports how many files it paired and which ones it skipped.
+- Files are paired by name. Letter case, a trailing `_aligned` and the language marker are ignored, so each of these pairs:
+  - `Letters(S)_1395_aligned.txt` ↔ `Letters(T)_1395_aligned.txt`
+  - `DOC-L-545-S_aligned.txt` ↔ `DOC-L-545-T_aligned.txt`
+  - `OL-12-7-006s_aligned.txt` ↔ `OL-12-7-006t_aligned.txt`
+
+  At start-up the script reports how many files it paired and which ones it skipped.
 - Fill [data/few_shot_examples.json](data/few_shot_examples.json) with **5 pairs taken from outside the 390 test files**. The script warns if any example text appears inside a test document. The same 5 pairs are used in both directions, swapped for ta→si.
 
 ## 3. Run
