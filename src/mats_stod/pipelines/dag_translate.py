@@ -396,6 +396,9 @@ def translate_document(
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
     checkpoint_settings = settings.model_dump(mode="json")
+    if checkpoint_settings.get("graph_llm") is None:                            # NEW
+        # Runs without a second model keep the same execution contract as before.  # NEW
+        checkpoint_settings.pop("graph_llm", None)
     if settings.segmentation_input_unit == "sentence":
         # Sentence mode has the same execution contract as pre-section runs.
         del checkpoint_settings["segmentation"]["input_unit"]

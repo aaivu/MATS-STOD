@@ -32,6 +32,7 @@ from ..graph.structural_edges import infer_structural_edges
 from ..io.parallel import DocPair
 from ..io.runs import RunDir
 from ..llm.client import CachedLLM
+from ..llm.factory import graph_llm_for
 from ..schemas import DiscourseGraph
 from .segment_pipeline import segment_document
 
@@ -59,6 +60,7 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
             f"{settings.translation.condition} requires max_parents: 0, max_pair_distance: null, "
             "transitive_reduction: false. Choose dag_raw_context for graph ablations."
         )
+    llm = graph_llm_for(settings, llm)
     seg = segment_document(pair, settings, llm)
     if settings.translation.condition == "independent_blocks":
         graph = DiscourseGraph(doc_id=pair.doc_id, segments=seg.segments)

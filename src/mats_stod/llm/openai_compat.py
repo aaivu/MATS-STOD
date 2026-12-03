@@ -61,8 +61,12 @@ class OpenAICompatClient(LLMClient):
             kwargs["stop"] = list(params["stop"])
         enable_thinking = params.get("enable_thinking", self.settings.openai_enable_thinking)
         if enable_thinking is not None:
-            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
-
+            extra: dict[str, Any] = {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
+            if enable_thinking is False:
+                # Ollama ignores chat_template_kwargs; reasoning_effort="none" is the
+                # switch it honours (verified against gemma4:e4b: 16 empty tokens -> "Yes").
+                extra["reasoning_effort"] = "none"
+            kwargs["extra_body"] = extra
         return self._request(kwargs)
 
     def check_translation(

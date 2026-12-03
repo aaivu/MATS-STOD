@@ -303,6 +303,7 @@ class Settings(BaseModel):
     seed: int = 12345
     langs: LangSettings = Field(default_factory=LangSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    graph_llm: LLMSettings | None = None
     segmentation: SegmentationSettings = Field(default_factory=SegmentationSettings)
     graph: GraphSettings = Field(default_factory=GraphSettings)
     translation: TranslationSettings = Field(default_factory=TranslationSettings)
@@ -311,6 +312,18 @@ class Settings(BaseModel):
     evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
     paths: PathSettings = Field(default_factory=PathSettings)
 
+    @model_validator(mode="before")                                         
+    @classmethod                                                           
+    def _graph_llm_inherits_llm(cls, data: Any) -> Any:                   
+        """Fill graph_llm's unspecified fields from llm (provider, timeout, thinking, ...).""" 
+        if isinstance(data, dict) and isinstance(data.get("graph_llm"), dict): 
+            base = data.get("llm") or {}                                
+            if isinstance(base, LLMSettings):                         
+                base = base.model_dump()                                  
+            data = {**data, "graph_llm": {**base, **data["graph_llm"]}}     
+        return data                                                      
+
+    
     @property
     def segmentation_input_unit(self) -> Literal["sentence", "blank_line"]:
         if self.translation.keeps_blank_line_blocks:

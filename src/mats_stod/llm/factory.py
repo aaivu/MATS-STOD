@@ -47,3 +47,14 @@ def build_llm(
     cache = LLMCache(settings.llm.cache_path) if settings.llm.use_cache else None
     ledger = CallLedger()
     return CachedLLM(raw, cache, ledger, dry_run=dry_run)
+
+def graph_llm_for(settings: Settings, llm: CachedLLM) -> CachedLLM:
+    """The client for segmentation and edge inference.
+
+    Returns `llm` itself unless `graph_llm` is configured. The fake provider is
+    never replaced, so offline smoke tests and the test suite are unaffected.
+    """
+    if settings.graph_llm is None or llm.provider.provider == "fake":
+        return llm
+    graph_settings = settings.model_copy(update={"llm": settings.graph_llm})
+    return llm.with_provider(build_provider(graph_settings))

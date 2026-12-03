@@ -50,6 +50,13 @@ class CachedLLM:
     def model(self) -> str:
         return self.provider.model
 
+    def with_provider(self, provider: LLMClient) -> CachedLLM:                  # NEW
+        """A client for another model that shares this one's cache, ledger and  # NEW
+        trace, so its calls are cached, counted and traced in the same run."""  # NEW
+        other = CachedLLM(provider, self.cache, self.ledger, dry_run=self.dry_run)  # NEW
+        other.trace = self.trace                                                # NEW
+        return other  
+
     def audit_stage(self, name: str, **context: Any) -> AbstractContextManager[dict[str, Any]]:
         if self.trace is None:
             return nullcontext({})
