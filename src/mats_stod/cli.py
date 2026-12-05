@@ -378,6 +378,8 @@ def translate(
     skip_evaluation: bool = typer.Option(False, "--skip-evaluation",
                                        help="Write translations without running evaluation."),
     run_id: str | None = typer.Option(None, "--run-id"),
+    continue_on_error: bool = typer.Option(
+        False, "--continue-on-error", help="Log a failed document and move on."),
 ) -> None:
     """Translate a source file or dataset using the configured condition."""
     from langgraph.checkpoint.sqlite import SqliteSaver
@@ -447,6 +449,8 @@ def translate(
         checkpoint_context = (nullcontext(None) if direct else
                               SqliteSaver.from_conn_string(str(checkpoint_path(run))))
         with checkpoint_context as checkpointer:
+            failed_ids: set[str] = set()
+            n_done = 0
             for pair in pairs:
                 try:
                     result = translate_document(pair, settings, llm, checkpointer,
@@ -455,8 +459,16 @@ def translate(
                     run.log("document_failed", doc_id=pair.doc_id,
                             condition=settings.translation.condition,
                             error_type=type(exc).__name__, error=str(exc))
-                    raise
+                    if not continue_on_error:
+                        raise
+                    failed_ids.add(pair.doc_id)
+                    typer.echo(f"FAILED, skipped: {pair.doc_id} "
+                               f"({type(exc).__name__}: {str(exc)[:200]})")
+                    typer.echo(f"Progress: {n_done} translated, {len(failed_ids)} failed, "
+                               f"of {len(pairs)}")
+                    continue
                 write_document_artifacts(run, result, trace)
+                n_done += 1
                 if result.terminology_evaluation is not None:
                     terminology_scores.append(result.terminology_evaluation)
                 terminology_operational["candidates"] += result.stats.get(
@@ -479,6 +491,8 @@ def translate(
                     kinds[kind] = kinds.get(kind, 0) + count
                 typer.echo(f"Translated: {pair.doc_id}")
                 typer.echo(f"Output: {run.path / 'documents' / pair.doc_id / 'translation.txt'}")
+                typer.echo(f"Progress: {n_done} translated, {len(failed_ids)} failed, "
+                           f"of {len(pairs)}")
                 evaluation_documents.append(EvaluationDocument(
                     pair.doc_id, result.output_text, result.reference_text, pair.source_text
                 ))
@@ -499,6 +513,9 @@ def translate(
                     ),
                 )
 
+        if failed_ids:
+            typer.echo(f"Failed documents ({len(failed_ids)}): {', '.join(sorted(failed_ids))}")
+            pairs = [p for p in pairs if p.doc_id not in failed_ids]
         evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
                                         skip=skip_evaluation, dry_run=dry_run, llm=llm,
                                         source_lang=settings.langs.source_name,

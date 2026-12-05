@@ -136,7 +136,18 @@ class MemoryAgent:
                 tokens_out += response.tokens_out
                 cached = cached and response.cached
                 try:
-                    memory = DiscourseMemory.model_validate(parse_json_response(response.text))
+                    data = parse_json_response(response.text)
+                    if isinstance(data, dict):
+                        # Drop pairs with an empty side; an empty pair carries no context.
+                        for key in ("noun_pronoun", "entities", "phrases", "connectives"):
+                            if isinstance(data.get(key), list):
+                                data[key] = [
+                                    p for p in data[key]
+                                    if isinstance(p, dict)
+                                    and str(p.get("source", "")).strip()
+                                    and str(p.get("target", "")).strip()
+                                ]
+                    memory = DiscourseMemory.model_validate(data)
                 except (ParseError, ValidationError) as exc:
                     failures.append(str(exc))
                     self.llm.discard_invalid(
