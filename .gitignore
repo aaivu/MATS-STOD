@@ -23,3 +23,8 @@ data/gold/
 .cache/
 experiments.xlsx
 vendor/
+
+results/
+outputs/
+data/graft_pairs/
+data/parallel_pairs/
