@@ -1,0 +1,27 @@
+# LaBSE semantic similarity replaces the LLM in both GRAFT steps, same procedure:
+# 1) segmentation: discourse-so-far vs next block, cosine >= threshold -> merge;
+# 2) edges: non-adjacent segment pairs, cosine >= threshold -> connect.
+# Gemma 4 12B still translates. One fixed configuration (change later for new experiments).
+run_name: labse
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_labse.sqlite
+relation:
+  method: labse
+  model_name: sentence-transformers/LaBSE
+  embedding_dim: 768
+  threshold: 0.60
+  normalize_embeddings: true
+  max_seq_length: 256
+  batch_size: 32
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+terminology:
+  enabled: false

@@ -76,7 +76,11 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
                 "n_input_units": seg.stats["n_input_units"],
             },
         )
-    inferrer = GraftPairwiseEdgeInferrer(settings, llm)
+    if settings.relation.method == "labse":
+        from ..relation.labse import LabseEdgeInferrer
+        inferrer = LabseEdgeInferrer(settings)
+    else:
+        inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
     structural = []
     if not settings.translation.uses_graph_memory:
@@ -113,6 +117,9 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
         }
     )
     stats.update({f"inferrer_{k}": v for k, v in inferred.stats.items() if k != "inferrer"})
+    for key in ("boundaries", "relation_seconds", "n_chunked_blocks"):
+        if key in seg.stats:
+            stats[f"segmentation_{key}"] = seg.stats[key]
 
     return DocumentGraph(
         doc_id=seg.doc_id,

@@ -63,6 +63,9 @@ def segment_document(
                 "n_input_units": len(segments),
                 "llm_calls": 0,
             })
+        elif settings.relation.method == "labse":
+            from ..relation.labse import LabseSegmenter
+            result = LabseSegmenter(settings).segment(document)
         else:
             result = GraftDiscourseSegmenter(settings, llm).segment(document)
         graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)

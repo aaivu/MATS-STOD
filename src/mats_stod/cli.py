@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+import time
 
 from .config import Settings, load_settings
 from .evaluation.inputs import directory_inputs, saved_run_inputs
@@ -452,6 +453,7 @@ def translate(
             failed_ids: set[str] = set()
             n_done = 0
             for pair in pairs:
+                doc_t0 = time.perf_counter()
                 try:
                     result = translate_document(pair, settings, llm, checkpointer,
                                                 evaluate=not skip_evaluation and not dry_run)
@@ -507,6 +509,7 @@ def translate(
                     )
                 run.log(
                     "translated", doc_id=pair.doc_id, segments=len(result.segments),
+                    elapsed_s=round(time.perf_counter() - doc_t0, 3),
                     reference_available=result.reference_text is not None,
                     evaluation_pending=not skip_evaluation and (
                         result.reference_text is not None or settings.evaluation.llm_judge_enabled

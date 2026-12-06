@@ -296,6 +296,21 @@ class PathSettings(BaseModel):
     split_file: str = "data/splits.json"
 
 
+class RelationSettings(BaseModel):
+    """How contextual relationships are identified: the LLM (GRAFT) or LaBSE similarity."""
+
+    method: Literal["llm", "labse"] = "llm"
+    model_name: str = "sentence-transformers/LaBSE"
+    embedding_dim: int = 768
+    threshold: float = Field(default=0.60, ge=-1.0, le=1.0)
+    normalize_embeddings: bool = True
+    max_seq_length: int = Field(default=256, gt=8)
+    batch_size: int = Field(default=32, ge=1)
+    seed: int = 42
+    #: None = CUDA when available, otherwise CPU.
+    device: str | None = None
+
+
 class Settings(BaseModel):
     """The whole configuration of one run."""
 
@@ -304,6 +319,7 @@ class Settings(BaseModel):
     langs: LangSettings = Field(default_factory=LangSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     graph_llm: LLMSettings | None = None
+    relation: RelationSettings = Field(default_factory=RelationSettings)
     segmentation: SegmentationSettings = Field(default_factory=SegmentationSettings)
     graph: GraphSettings = Field(default_factory=GraphSettings)
     translation: TranslationSettings = Field(default_factory=TranslationSettings)

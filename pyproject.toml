@@ -21,6 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+labse = ["sentence-transformers>=3.0"]
 gemini = ["google-genai>=1.0"]
 openai = ["openai>=1.30"]
 comet = [

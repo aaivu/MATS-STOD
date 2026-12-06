@@ -399,6 +399,9 @@ def translate_document(
     if checkpoint_settings.get("graph_llm") is None:                            # NEW
         # Runs without a second model keep the same execution contract as before.  # NEW
         checkpoint_settings.pop("graph_llm", None)
+    if checkpoint_settings.get("relation", {}).get("method") == "llm":
+        # LLM runs keep the same execution contract as before the relation setting existed.
+        checkpoint_settings.pop("relation", None)
     if settings.segmentation_input_unit == "sentence":
         # Sentence mode has the same execution contract as pre-section runs.
         del checkpoint_settings["segmentation"]["input_unit"]
