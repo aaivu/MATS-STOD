@@ -297,13 +297,22 @@ class PathSettings(BaseModel):
 
 
 class RelationSettings(BaseModel):
-    """How contextual relationships are identified: the LLM (GRAFT) or LaBSE similarity."""
+    """How contextual relationships are identified: the LLM (GRAFT), LaBSE similarity,
+    or the BGE cross-encoder reranker."""
 
-    method: Literal["llm", "labse"] = "llm"
+    method: Literal["llm", "labse", "bge_reranker"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
+    #: Merge threshold (LaBSE: cosine; reranker: sigmoid-normalised score).
     threshold: float = Field(default=0.60, ge=-1.0, le=1.0)
+    #: Edge threshold; None = same as `threshold`.
+    edge_threshold: float | None = Field(default=None, ge=-1.0, le=1.0)
     normalize_embeddings: bool = True
+    #: Reranker: apply sigmoid to the raw logit (exactly once) before thresholding.
+    normalize_scores: bool = True
+    #: Reranker: half-precision weights on GPU.
+    use_fp16: bool = True
+    #: LaBSE: per text. Reranker: per (query, passage) pair incl. special tokens.
     max_seq_length: int = Field(default=256, gt=8)
     batch_size: int = Field(default=32, ge=1)
     seed: int = 42

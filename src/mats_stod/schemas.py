@@ -34,7 +34,7 @@ EDGE_TYPES: tuple[str, ...] = (
     "graft_dependency",
 )
 
-EdgeOrigin = Literal["structural", "llm", "embedding"]
+EdgeOrigin = Literal["structural", "llm", "embedding", "reranker"]
 
 
 class ValidationErrorCode(str, Enum):  # noqa: UP042 - StrEnum changes JSON output

@@ -1,0 +1,29 @@
+# Experiment 3: BGE Reranker v2 m3 (cross-encoder) replaces the LLM in both GRAFT steps:
+# 1) segmentation: query = next block, passage = discourse so far, score >= threshold -> merge;
+# 2) edges: continuation to predecessor + non-adjacent Si->Sj (query = Sj, passage = Si), score >= edge_threshold.
+# Score = sigmoid(raw logit), applied once. 0.60 is an initial experimental choice, not a tuned value.
+# Gemma 4 12B still translates. One fixed configuration.
+run_name: bge_reranker
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_bge_reranker.sqlite
+relation:
+  method: bge_reranker
+  model_name: BAAI/bge-reranker-v2-m3
+  threshold: 0.60
+  edge_threshold: 0.60
+  normalize_scores: true
+  use_fp16: true
+  max_seq_length: 1024
+  batch_size: 8
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+terminology:
+  enabled: false

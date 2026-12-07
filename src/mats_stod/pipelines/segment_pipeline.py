@@ -66,6 +66,9 @@ def segment_document(
         elif settings.relation.method == "labse":
             from ..relation.labse import LabseSegmenter
             result = LabseSegmenter(settings).segment(document)
+        elif settings.relation.method == "bge_reranker":
+            from ..relation.reranker import RerankerSegmenter
+            result = RerankerSegmenter(settings).segment(document)
         else:
             result = GraftDiscourseSegmenter(settings, llm).segment(document)
         graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)

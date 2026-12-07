@@ -28,6 +28,9 @@ comet = [
     "setuptools<81",
     "unbabel-comet>=2.2.7",
 ]
+reranker = [
+    "flagembedding>=1.3",
+]
 
 [project.scripts]
 # main() wraps app() so expected conditions, such as a dry run finding
