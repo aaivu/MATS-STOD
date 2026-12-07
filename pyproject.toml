@@ -30,6 +30,7 @@ comet = [
 ]
 reranker = [
     "flagembedding>=1.3",
+    "pyarrow<26",
 ]
 
 [project.scripts]
