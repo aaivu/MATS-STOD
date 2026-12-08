@@ -1269,6 +1269,12 @@ gemini = [
 labse = [
     { name = "sentence-transformers" },
 ]
+nli = [
+    { name = "protobuf" },
+    { name = "sentencepiece" },
+    { name = "torch" },
+    { name = "transformers" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -1293,6 +1299,7 @@ requires-dist = [
     { name = "networkx", specifier = ">=3.2" },
     { name = "openai", marker = "extra == 'openai'", specifier = ">=1.30" },
     { name = "openpyxl", specifier = ">=3.1.5" },
+    { name = "protobuf", marker = "extra == 'nli'", specifier = ">=4" },
     { name = "pyarrow", marker = "extra == 'reranker'", specifier = "<26" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pydantic-settings", specifier = ">=2.2" },
@@ -1300,11 +1307,14 @@ requires-dist = [
     { name = "sacrebleu", specifier = ">=2.4" },
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "sentence-transformers", marker = "extra == 'labse'", specifier = ">=3.0" },
+    { name = "sentencepiece", marker = "extra == 'nli'", specifier = ">=0.2" },
     { name = "setuptools", marker = "extra == 'comet'", specifier = "<81" },
+    { name = "torch", marker = "extra == 'nli'", specifier = ">=2.1" },
+    { name = "transformers", marker = "extra == 'nli'", specifier = ">=4.40" },
     { name = "typer", specifier = ">=0.12" },
     { name = "unbabel-comet", marker = "extra == 'comet'", specifier = ">=2.2.7" },
 ]
-provides-extras = ["labse", "gemini", "openai", "comet", "reranker"]
+provides-extras = ["labse", "gemini", "openai", "comet", "reranker", "nli"]
 
 [package.metadata.requires-dev]
 dev = [

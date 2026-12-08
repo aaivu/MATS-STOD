@@ -32,6 +32,12 @@ reranker = [
     "flagembedding>=1.3",
     "pyarrow<26",
 ]
+nli = [
+    "protobuf>=4",
+    "sentencepiece>=0.2",
+    "torch>=2.1",
+    "transformers>=4.40",
+]
 
 [project.scripts]
 # main() wraps app() so expected conditions, such as a dry run finding

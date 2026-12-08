@@ -82,6 +82,9 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
     elif settings.relation.method == "bge_reranker":
         from ..relation.reranker import RerankerEdgeInferrer
         inferrer = RerankerEdgeInferrer(settings)
+    elif settings.relation.method == "nli":
+        from ..relation.nli import NliEdgeInferrer
+        inferrer = NliEdgeInferrer(settings)
     else:
         inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
@@ -120,7 +123,8 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
         }
     )
     stats.update({f"inferrer_{k}": v for k, v in inferred.stats.items() if k != "inferrer"})
-    for key in ("boundaries", "relation_seconds", "n_chunked_blocks", "merge_threshold", "truncated_pairs", "n_truncated_pairs"):
+    for key in ("boundaries", "relation_seconds", "n_chunked_blocks", "merge_threshold",
+                "truncated_pairs", "n_truncated_pairs", "hypothesis", "label_index"):
         if key in seg.stats:
             stats[f"segmentation_{key}"] = seg.stats[key]
 

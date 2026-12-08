@@ -298,26 +298,32 @@ class PathSettings(BaseModel):
 
 class RelationSettings(BaseModel):
     """How contextual relationships are identified: the LLM (GRAFT), LaBSE similarity,
-    or the BGE cross-encoder reranker."""
+    the BGE cross-encoder reranker, or zero-shot NLI."""
 
-    method: Literal["llm", "labse", "bge_reranker"] = "llm"
+    method: Literal["llm", "labse", "bge_reranker", "nli"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
-    #: Merge threshold (LaBSE: cosine; reranker: sigmoid-normalised score).
+    #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).
     threshold: float = Field(default=0.60, ge=-1.0, le=1.0)
     #: Edge threshold; None = same as `threshold`.
     edge_threshold: float | None = Field(default=None, ge=-1.0, le=1.0)
     normalize_embeddings: bool = True
     #: Reranker: apply sigmoid to the raw logit (exactly once) before thresholding.
     normalize_scores: bool = True
-    #: Reranker: half-precision weights on GPU.
+    #: Reranker / NLI: half-precision weights on GPU.
     use_fp16: bool = True
-    #: LaBSE: per text. Reranker: per (query, passage) pair incl. special tokens.
+    #: LaBSE: per text. Reranker / NLI: per input pair incl. special tokens.
     max_seq_length: int = Field(default=256, gt=8)
     batch_size: int = Field(default=32, ge=1)
     seed: int = 42
     #: None = CUDA when available, otherwise CPU.
     device: str | None = None
+    #: NLI: fixed English hypotheses (the premise holds the original Sinhala/Tamil text).
+    nli_merge_hypothesis: str = "The two text blocks form a contextually coherent unit."
+    nli_edge_hypothesis: str = (
+        "The earlier segment provides useful contextual information for "
+        "accurately translating the later segment."
+    )
 
 
 class Settings(BaseModel):

@@ -1,0 +1,31 @@
+# Experiment 5: zero-shot NLI (joeddav/xlm-roberta-large-xnli) replaces the LLM in both steps:
+# 1) segmentation (static pairwise): premise = "Earlier block: Bi / Later block: Bi+1",
+#    fixed merge hypothesis, entailment >= threshold -> merge (merged segments are not re-scored);
+# 2) edges: continuation to predecessor + non-adjacent Si->Sj with the fixed edge hypothesis.
+# Score = softmax over all three NLI classes, entailment probability. 0.60 is an initial choice.
+# Gemma 4 12B still translates. One fixed configuration.
+run_name: nli
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_nli.sqlite
+relation:
+  method: nli
+  model_name: joeddav/xlm-roberta-large-xnli
+  threshold: 0.60
+  edge_threshold: 0.60
+  use_fp16: true
+  max_seq_length: 512
+  batch_size: 8
+  seed: 42
+  nli_merge_hypothesis: "The two text blocks form a contextually coherent unit."
+  nli_edge_hypothesis: "The earlier segment provides useful contextual information for accurately translating the later segment."
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+terminology:
+  enabled: false
