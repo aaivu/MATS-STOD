@@ -300,7 +300,7 @@ class RelationSettings(BaseModel):
     """How contextual relationships are identified: the LLM (GRAFT), LaBSE similarity,
     the BGE cross-encoder reranker, or zero-shot NLI."""
 
-    method: Literal["llm", "labse", "bge_reranker", "nli"] = "llm"
+    method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
     #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).
@@ -324,6 +324,14 @@ class RelationSettings(BaseModel):
         "The earlier segment provides useful contextual information for "
         "accurately translating the later segment."
     )
+    #: DCBA (LaBSE + document-level block self-attention): softmax temperature T.
+    dcba_temperature: float = Field(default=0.20, gt=0.0)
+    #: DCBA: contextual contribution alpha; the original embedding keeps 1 - alpha.
+    dcba_alpha: float = Field(default=0.30, ge=0.0, le=1.0)
+    #: DCBA: attention aggregation layers (only one is implemented).
+    dcba_layers: int = Field(default=1, ge=1, le=1)
+    #: DCBA: a block may not attend to itself.
+    dcba_self_mask: bool = True
 
 
 class Settings(BaseModel):

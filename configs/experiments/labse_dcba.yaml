@@ -1,0 +1,34 @@
+# Experiment E4: LaBSE + Document-Level Contextualized Block Attention (DCBA).
+# Same LaBSE embedding procedure as the LaBSE experiment; training-free self-attention
+# (Q = K = V = E), T = 0.20, alpha = 0.30, one layer, self-masking, residual + L2 norm.
+# 1) segmentation: static pairwise, R_block[i, i+1] >= threshold -> merge;
+# 2) edges: continuation to predecessor + non-adjacent Si->Sj with R_segment >= edge_threshold.
+# T, alpha and 0.60 are proposed experimental choices, not tuned values. Gemma 4 12B translates.
+run_name: labse_dcba
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_labse_dcba.sqlite
+relation:
+  method: labse_dcba
+  model_name: sentence-transformers/LaBSE
+  embedding_dim: 768
+  threshold: 0.60
+  edge_threshold: 0.60
+  normalize_embeddings: true
+  max_seq_length: 256
+  batch_size: 32
+  seed: 42
+  dcba_temperature: 0.20
+  dcba_alpha: 0.30
+  dcba_layers: 1
+  dcba_self_mask: true
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+terminology:
+  enabled: false

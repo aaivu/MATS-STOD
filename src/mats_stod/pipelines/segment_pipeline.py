@@ -72,6 +72,9 @@ def segment_document(
         elif settings.relation.method == "nli":
             from ..relation.nli import NliSegmenter
             result = NliSegmenter(settings).segment(document)
+        elif settings.relation.method == "labse_dcba":
+            from ..relation.dcba import DcbaSegmenter
+            result = DcbaSegmenter(settings).segment(document)
         else:
             result = GraftDiscourseSegmenter(settings, llm).segment(document)
         graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)

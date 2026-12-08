@@ -85,6 +85,9 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
     elif settings.relation.method == "nli":
         from ..relation.nli import NliEdgeInferrer
         inferrer = NliEdgeInferrer(settings)
+    elif settings.relation.method == "labse_dcba":
+        from ..relation.dcba import DcbaEdgeInferrer
+        inferrer = DcbaEdgeInferrer(settings)
     else:
         inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
@@ -124,7 +127,7 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
     )
     stats.update({f"inferrer_{k}": v for k, v in inferred.stats.items() if k != "inferrer"})
     for key in ("boundaries", "relation_seconds", "n_chunked_blocks", "merge_threshold",
-                "truncated_pairs", "n_truncated_pairs", "hypothesis", "label_index"):
+                "truncated_pairs", "n_truncated_pairs", "hypothesis", "label_index", "dcba"):
         if key in seg.stats:
             stats[f"segmentation_{key}"] = seg.stats[key]
 
