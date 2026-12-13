@@ -1,0 +1,25 @@
+# Experiment L0: sequential-only DAG (baseline of the lexical series L0-L4).
+# One structural block = one segment = one DAG node = one translation unit:
+# blank-line blocks are kept as they are (connected_blocks: no merging, no splitting,
+# no sentence splitting). Edges: Si -> Si+1 only, relations {sequential: 1.0}.
+# No relationship model and no relationship LLM call. Context: GRAFT memory of the
+# direct parent only (S1 none, Sk from Sk-1). Gemma 4 12B translates, same settings
+# as the LaBSE / BGE / NLI / DCBA runs. Evaluation is run separately (--skip-evaluation).
+run_name: L0_sequential_only
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_L0_sequential_only.sqlite
+relation:
+  method: sequential
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_si_ta
