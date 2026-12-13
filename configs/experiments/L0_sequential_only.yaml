@@ -19,7 +19,9 @@ segmentation:
   input_unit: blank_line
 translation:
   condition: connected_blocks
+  request_token_limit: 16000
 terminology:
   enabled: false
 memory:
   prompt_version: memory/v2_si_ta
+  request_token_limit: 16000
