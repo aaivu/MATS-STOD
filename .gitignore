@@ -23,3 +23,9 @@ data/gold/
 .cache/
 experiments.xlsx
 vendor/
+# Local datasets and experiment results (never commit)
+data/graft_pairs/
+data/parallel_pairs/
+/results/
+/outputs/
+benchmark/results/
