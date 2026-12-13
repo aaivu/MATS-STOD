@@ -300,7 +300,7 @@ class RelationSettings(BaseModel):
     """How contextual relationships are identified: the LLM (GRAFT), LaBSE similarity,
     the BGE cross-encoder reranker, or zero-shot NLI."""
 
-    method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba"] = "llm"
+    method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba", "sequential"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
     #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).

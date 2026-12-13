@@ -1,0 +1,394 @@
+# ruff: noqa: E501
+"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4).
+
+  uv run python scripts/dag_experiment_report.py --run runs/L0_sequential_only-si-ta \
+      --out outputs/L0_sequential_only/L0_sequential_only_si_ta.xlsx --expect sequential_only \
+      [--hardware hardware.json] [--timing notebook_timing.json]
+
+Reads only finished artefacts of a `mats-stod translate` run (so it also works on a
+run stopped by the time guard), then:
+
+* scores every document with BLEU and chrF++ exactly as the project evaluator does
+  (same EvaluationSettings from the run's config_used.yaml: BLEU tokenize none,
+  chrF++ word order 2), one document = one segment, plus corpus scores;
+* validates the graph and the context for each document (generic checks always;
+  `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges);
+* writes, per document, adjacency.json and evaluation.json next to the run artefacts,
+  and for the run segments_reusable.jsonl (the exact segments, for L1-L4),
+  summary.json and the Excel workbook (documents, overall, segments, validation,
+  hardware sheets).
+
+The reference translation is read from evaluation_input.json for scoring only.
+Context tokens are estimated with the project estimator (chars / chars_per_token_estimate),
+because the Ollama OpenAI endpoint reports tokens per request, not per prompt part.
+Translation/generated tokens are the provider's own counts (prompt/completion tokens).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import networkx as nx
+import yaml
+from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+from mats_stod.config import Settings
+from mats_stod.evaluation.metrics import score_corpus, score_document
+from mats_stod.io.text import estimate_tokens
+from mats_stod.parsing.plaintext import PlainTextParser
+
+EXCEL_CELL_LIMIT = 32000
+SEQUENTIAL = "sequential"
+LEAK_MIN_CHARS = 40  # reference paragraphs shorter than this are too generic to test
+
+
+def load(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def dump(path: Path, data) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def cell(value):
+    """Excel-safe value: no illegal control characters, within the cell size limit."""
+    if isinstance(value, str):
+        value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        if len(value) > EXCEL_CELL_LIMIT:
+            value = value[:EXCEL_CELL_LIMIT] + " …[truncated for Excel; full text in the run JSON]"
+    return value
+
+
+def doc_events(run: Path) -> dict[str, dict]:
+    """First `translated` event per document (elapsed_s covers graph + translation).
+
+    A resumed run replays finished documents from their checkpoints and logs them
+    again with a near-zero time, so the first event is the real one.
+    """
+    events: dict[str, dict] = {}
+    log = run / "log.jsonl"
+    if log.exists():
+        for line in log.read_text(encoding="utf-8").splitlines():
+            rec = json.loads(line)
+            if rec.get("event") == "translated":
+                events.setdefault(rec["doc_id"], rec)
+    return events
+
+
+def mean(values):
+    values = [v for v in values if v is not None]
+    return round(statistics.mean(values), 4) if values else None
+
+
+class Checks:
+    def __init__(self, doc_id: str) -> None:
+        self.doc_id = doc_id
+        self.rows: list[list] = []
+
+    def add(self, name: str, ok: bool, detail: str = "") -> None:
+        self.rows.append([self.doc_id, name, bool(ok), detail])
+
+    @property
+    def passed(self) -> bool:
+        return all(r[2] for r in self.rows)
+
+
+def analyse_document(d: Path, settings: Settings, expect: str | None, event: dict | None):
+    doc_id = d.name
+    ev = load(d / "evaluation_input.json")
+    source, reference = ev["source"], ev.get("reference")
+    translation = (d / "translation.txt").read_text(encoding="utf-8")
+    translation = translation[:-1] if translation.endswith("\n") else translation
+    segments = sorted(load(d / "segments.json"), key=lambda s: s["order"])
+    records = {r["seg_id"]: r for r in load(d / "records.json")}
+    graph = load(d / "graph.json") if (d / "graph.json").exists() else {"segments": [], "edges": []}
+    gs = load(d / "stats.json")["graph_stats"]
+    memories = {m["seg_id"]: m for m in load(d / "memories.json")} if (d / "memories.json").exists() else {}
+    contexts = load(d / "memory_contexts.json") if (d / "memory_contexts.json").exists() else {}
+    cpt = settings.translation.chars_per_token_estimate
+
+    ids = [s["seg_id"] for s in segments]
+    order = {sid: k for k, sid in enumerate(ids)}
+    edges = graph["edges"]
+    parents = {sid: sorted({e["src"] for e in edges if e["dst"] == sid}, key=order.get) for sid in ids}
+
+    # Adjacency matrix (row = source/earlier, column = destination/later).
+    n = len(ids)
+    matrix = [[0] * n for _ in range(n)]
+    weights = [[0.0] * n for _ in range(n)]
+    for e in edges:
+        i, j = order[e["src"]], order[e["dst"]]
+        matrix[i][j] = 1
+        weights[i][j] = e.get("confidence") if e.get("confidence") is not None else 1.0
+    dump(d / "adjacency.json", {
+        "doc_id": doc_id, "ids": ids, "matrix": matrix, "weights": weights,
+        "edges": [{"src": e["src"], "dst": e["dst"], "type": e["type"],
+                   "relation_types": sorted(e.get("relations", {})), "relations": e.get("relations", {}),
+                   "confidence": e.get("confidence")} for e in edges],
+    })
+
+    seq_edges = [e for e in edges if SEQUENTIAL in e.get("relations", {})]
+    non_seq = [e for e in edges if SEQUENTIAL not in e.get("relations", {})]
+    blocks = PlainTextParser().parse(source, doc_id=doc_id, source_lang=settings.langs.source).blocks
+
+    # ---- validation -------------------------------------------------------------
+    c = Checks(doc_id)
+    c.add("blocks == segments == nodes", len(blocks) == len(segments) == len(graph["segments"]),
+          f"blocks={len(blocks)} segments={len(segments)} nodes={len(graph['segments'])}")
+    same_spans = [(b.char_start, b.char_end) for b in blocks] == [(s["char_start"], s["char_end"]) for s in segments]
+    one_block = all(len(s["block_ids"]) == 1 for s in segments)
+    c.add("no merging / no splitting (1 block -> 1 segment, same spans)", same_spans and one_block)
+    c.add("text and order preserved",
+          all(s["text"] == source[s["char_start"]:s["char_end"]] for s in segments)
+          and [s["order"] for s in segments] == list(range(n))
+          and all(segments[k]["char_end"] <= segments[k + 1]["char_start"] for k in range(n - 1)))
+    g = nx.DiGraph()
+    g.add_nodes_from(ids)
+    g.add_edges_from((e["src"], e["dst"]) for e in edges)
+    c.add("acyclic", nx.is_directed_acyclic_graph(g))
+    c.add("earlier -> later edges only", all(order[e["src"]] < order[e["dst"]] for e in edges))
+    pairs = [(e["src"], e["dst"]) for e in edges]
+    c.add("one edge per node pair", len(pairs) == len(set(pairs)))
+    c.add("no relationship-identification LLM calls", gs.get("inferrer_llm_calls", 0) == 0,
+          f"inferrer_llm_calls={gs.get('inferrer_llm_calls', 0)}")
+    c.add("every segment translated", set(records) == set(ids), f"{len(records)}/{n}")
+    # Context = direct parents only (no indirect ancestors, no multi-hop).
+    ctx_ok = all(sorted(records[sid]["context_seg_ids"], key=order.get) == parents[sid]
+                 for sid in ids if sid in records)
+    if contexts:
+        ctx_ok = ctx_ok and all(contexts.get(sid, {}).get("parent_ids", []) == parents[sid] for sid in ids)
+    c.add("context = direct parents only", ctx_ok)
+    if n:
+        c.add("first segment has no parents / no context",
+              not parents[ids[0]] and not records.get(ids[0], {}).get("context_seg_ids"))
+    if expect == "sequential_only":
+        c.add("N-1 sequential edges", len(seq_edges) == max(n - 1, 0) == len(edges),
+              f"sequential={len(seq_edges)} edges={len(edges)} N={n}")
+        c.add("no non-sequential edges", not non_seq and all(order[e["dst"]] - order[e["src"]] == 1 for e in edges))
+        c.add("edge relations == {sequential: 1.0}",
+              all(e.get("relations") == {SEQUENTIAL: 1.0} for e in edges))
+        c.add("every later segment has exactly its predecessor as parent",
+              all(parents[ids[k]] == [ids[k - 1]] for k in range(1, n)))
+    # Leakage: no reference paragraph (absent from the model's own output) may reach a prompt input.
+    prompt_inputs = "\n".join([s["text"] for s in segments]
+                              + [m.get("prompt", "") for m in memories.values()]
+                              + [v.get("prompt_context", "") for v in contexts.values()])
+    leaked = []
+    if reference:
+        for para in reference.split("\n"):
+            p = para.strip()
+            if len(p) >= LEAK_MIN_CHARS and p not in translation and p in prompt_inputs:
+                leaked.append(p[:60])
+    c.add("no reference text in any prompt input", not leaked, "; ".join(leaked[:3]))
+
+    # ---- metrics ------------------------------------------------------------------
+    score = (score_document(doc_id, translation, reference, settings.evaluation)
+             if reference is not None else None)
+    timing = gs.get("timing", {})
+    block_s, graph_s = timing.get("block_identification_s"), timing.get("graph_construction_s")
+    elapsed = event.get("elapsed_s") if event else None
+    translation_s = round(elapsed - (block_s or 0) - (graph_s or 0), 3) if elapsed is not None else None
+    llm_latency = round(sum(r.get("latency_s", 0.0) for r in records.values()), 3)
+    seg_rows, ctx_tokens = [], []
+    for s in segments:
+        sid = s["seg_id"]
+        rec = records.get(sid, {})
+        ctx = contexts.get(sid, {}).get("prompt_context", "")
+        tok = estimate_tokens(ctx, cpt) if ctx else 0
+        ctx_tokens.append(tok)
+        seg_rows.append([doc_id, sid, s["order"], ", ".join(s["block_ids"]), ", ".join(parents[sid]),
+                         ", ".join(rec.get("context_seg_ids", [])), tok, rec.get("tokens_in"),
+                         rec.get("tokens_out"), rec.get("latency_s"), ", ".join(rec.get("flags", [])),
+                         s["text"], rec.get("target_text"), ctx])
+    row = {
+        "doc_id": doc_id,
+        "source": source, "translation": translation, "reference": reference,
+        "bleu": score.bleu if score else None, "chrf++": score.chrf if score else None,
+        "n_initial_blocks": len(blocks), "n_segments": n, "n_dag_nodes": len(graph["segments"]),
+        "n_edges": len(edges), "n_sequential_edges": len(seq_edges), "n_non_sequential_edges": len(non_seq),
+        "avg_direct_parents_per_segment": round(len(edges) / n, 4) if n else 0.0,
+        "block_identification_s": block_s, "graph_construction_s": graph_s,
+        "translation_s": translation_s, "translation_llm_latency_s": llm_latency,
+        "document_processing_s": elapsed,
+        # Partial when part of the document was translated in an earlier (interrupted) session.
+        "timing_partial": bool(translation_s is not None and llm_latency > translation_s + 1e-6),
+        "relationship_llm_calls": gs.get("inferrer_llm_calls", 0),
+        "translation_llm_calls": len(records),
+        "memory_llm_calls": len(memories),
+        "translation_tokens_in": sum(r.get("tokens_in", 0) for r in records.values()),
+        "translation_tokens_out": sum(r.get("tokens_out", 0) for r in records.values()),
+        "memory_tokens_in": sum(m.get("tokens_in", 0) for m in memories.values()),
+        "memory_tokens_out": sum(m.get("tokens_out", 0) for m in memories.values()),
+        "context_tokens_total_est": sum(ctx_tokens),
+        "context_tokens_avg_per_segment_est": round(sum(ctx_tokens) / n, 2) if n else 0.0,
+        "n_flagged_segments": sum(1 for r in records.values() if r.get("flags")),
+        "validation_passed": c.passed,
+    }
+    dump(d / "evaluation.json", {k: v for k, v in row.items() if k not in ("source", "translation", "reference")})
+    reusable = {"doc_id": doc_id, "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                "segmenter": gs.get("segmenter"), "input_unit": gs.get("input_unit"), "segments": segments}
+    return row, seg_rows, c.rows, reusable
+
+
+DOC_COLUMNS = [
+    "doc_id", "source", "translation", "reference", "bleu", "chrf++",
+    "n_initial_blocks", "n_segments", "n_dag_nodes", "n_edges", "n_sequential_edges", "n_non_sequential_edges",
+    "avg_direct_parents_per_segment", "block_identification_s", "graph_construction_s", "translation_s",
+    "translation_llm_latency_s", "document_processing_s", "timing_partial", "relationship_llm_calls",
+    "translation_llm_calls", "memory_llm_calls", "translation_tokens_in", "translation_tokens_out",
+    "memory_tokens_in", "memory_tokens_out", "context_tokens_total_est", "context_tokens_avg_per_segment_est",
+    "n_flagged_segments", "validation_passed",
+]
+SEG_COLUMNS = ["doc_id", "seg_id", "order", "block_ids", "direct_parent_ids", "context_seg_ids",
+               "context_tokens_est", "translation_tokens_in", "translation_tokens_out", "latency_s",
+               "flags", "source_text", "translation", "context_text"]
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", required=True, type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--experiment-id", default=None)
+    ap.add_argument("--expect", choices=["sequential_only"], default=None)
+    ap.add_argument("--hardware", type=Path, default=None, help="hardware.json written by the notebook")
+    ap.add_argument("--timing", type=Path, default=None, help="notebook timing JSON (model load, wall times)")
+    args = ap.parse_args()
+
+    t_eval = time.perf_counter()
+    cfg = yaml.safe_load((args.run / "config_used.yaml").read_text(encoding="utf-8"))
+    settings = Settings.model_validate(cfg)
+    exp_id = args.experiment_id or settings.run_name
+    events = doc_events(args.run)
+    docs = sorted(p for p in (args.run / "documents").iterdir()
+                  if (p / "stats.json").exists() and (p / "translation.txt").exists())
+
+    rows, seg_rows, val_rows, reusable = [], [], [], []
+    for d in docs:
+        row, segs, checks, reuse = analyse_document(d, settings, args.expect, events.get(d.name))
+        rows.append(row)
+        seg_rows += segs
+        val_rows += checks
+        reusable.append(reuse)
+    with (args.run / "segments_reusable.jsonl").open("w", encoding="utf-8") as fh:
+        for item in reusable:
+            fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+    scored = [r for r in rows if r["reference"] is not None]
+    corpus = (score_corpus([r["translation"] for r in scored], [r["reference"] for r in scored],
+                           settings.evaluation) if scored else None)
+    failed_docs = []
+    log = args.run / "log.jsonl"
+    if log.exists():
+        done = {r["doc_id"] for r in rows}
+        failed_docs = sorted({json.loads(x)["doc_id"] for x in log.read_text(encoding="utf-8").splitlines()
+                              if json.loads(x).get("event") == "document_failed"} - done)
+    results = load(args.run / "results.json") if (args.run / "results.json").exists() else {}
+    calls = results.get("calls") or {}
+    hardware = load(args.hardware) if args.hardware and args.hardware.exists() else {}
+    nb_timing = load(args.timing) if args.timing and args.timing.exists() else {}
+
+    def total(key):
+        return round(sum(r[key] or 0 for r in rows), 4)
+
+    n_docs = len(rows)
+    n_segments = total("n_segments")
+    overall = {
+        "experiment_id": exp_id,
+        "direction": settings.langs.direction,
+        "translation_model": settings.llm.model,
+        "relation_method": settings.relation.method,
+        "translation_condition": settings.translation.condition,
+        "n_documents_translated": n_docs,
+        "n_documents_failed": len(failed_docs),
+        "failed_doc_ids": ", ".join(failed_docs),
+        "n_documents_scored": len(scored),
+        "n_documents_validation_passed": sum(r["validation_passed"] for r in rows),
+        "corpus_bleu": corpus.bleu if corpus else None,
+        "corpus_chrf++": corpus.chrf if corpus else None,
+        "mean_doc_bleu": mean([r["bleu"] for r in scored]),
+        "mean_doc_chrf++": mean([r["chrf++"] for r in scored]),
+        "bleu_tokenize": settings.evaluation.bleu_tokenize,
+        "n_initial_blocks_total": total("n_initial_blocks"),
+        "n_segments_total": n_segments,
+        "n_dag_nodes_total": total("n_dag_nodes"),
+        "n_sequential_edges_total": total("n_sequential_edges"),
+        "n_non_sequential_edges_total": total("n_non_sequential_edges"),
+        "n_edges_total": total("n_edges"),
+        "avg_segments_per_document": round(n_segments / n_docs, 4) if n_docs else None,
+        "avg_edges_per_document": round(total("n_edges") / n_docs, 4) if n_docs else None,
+        "avg_direct_parents_per_segment": round(total("n_edges") / n_segments, 4) if n_segments else None,
+        "block_identification_s_total": total("block_identification_s"),
+        "graph_construction_s_total": total("graph_construction_s"),
+        "translation_s_total": total("translation_s"),
+        "translation_llm_latency_s_total": total("translation_llm_latency_s"),
+        "document_processing_s_total": total("document_processing_s"),
+        "avg_document_processing_s": mean([r["document_processing_s"] for r in rows]),
+        "n_documents_timing_partial": sum(r["timing_partial"] for r in rows),
+        "relationship_llm_calls_total": total("relationship_llm_calls"),
+        "translation_llm_calls_total": total("translation_llm_calls"),
+        "memory_llm_calls_total": total("memory_llm_calls"),
+        "provider_calls_by_purpose": json.dumps(calls.get("by_purpose", {}), ensure_ascii=False),
+        "translation_tokens_in_total": total("translation_tokens_in"),
+        "translation_tokens_out_total": total("translation_tokens_out"),
+        "memory_tokens_in_total": total("memory_tokens_in"),
+        "memory_tokens_out_total": total("memory_tokens_out"),
+        "context_tokens_total_est": total("context_tokens_total_est"),
+        "avg_context_tokens_per_segment_est": round(total("context_tokens_total_est") / n_segments, 2) if n_segments else None,
+        "avg_context_tokens_per_document_est": round(total("context_tokens_total_est") / n_docs, 2) if n_docs else None,
+        **{f"notebook_{k}": v for k, v in nb_timing.items()},
+    }
+    overall["evaluation_s"] = round(time.perf_counter() - t_eval, 3)
+    if "notebook_model_load_s" in overall:
+        overall["total_pipeline_s"] = round(
+            overall["document_processing_s_total"] + (overall.get("notebook_model_load_s") or 0)
+            + overall["evaluation_s"], 3)
+
+    summary = {"overall": overall, "hardware": hardware,
+               "validation_failures": [r for r in val_rows if not r[2]]}
+    dump(args.run / "summary.json", summary)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "documents"
+    ws.append(DOC_COLUMNS)
+    for r in rows:
+        ws.append([cell(r[k]) for k in DOC_COLUMNS])
+    ws = wb.create_sheet("overall")
+    ws.append(["metric", "value"])
+    for k, v in overall.items():
+        ws.append([k, cell(v)])
+    ws = wb.create_sheet("segments")
+    ws.append(SEG_COLUMNS)
+    for r in seg_rows:
+        ws.append([cell(v) for v in r])
+    ws = wb.create_sheet("validation")
+    ws.append(["doc_id", "check", "passed", "detail"])
+    for r in val_rows:
+        ws.append([cell(v) for v in r])
+    ws = wb.create_sheet("hardware")
+    ws.append(["key", "value"])
+    for k, v in hardware.items():
+        ws.append([k, cell(v if isinstance(v, (str, int, float, bool)) or v is None else json.dumps(v))])
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(args.out)
+
+    n_fail = sum(1 for r in val_rows if not r[2])
+    print(f"{exp_id}: {n_docs} documents ({len(failed_docs)} failed), corpus BLEU "
+          f"{overall['corpus_bleu']}, chrF++ {overall['corpus_chrf++']}")
+    print(f"Validation: {len(val_rows) - n_fail}/{len(val_rows)} checks passed")
+    for r in val_rows:
+        if not r[2]:
+            print(f"  FAILED {r[0]}: {r[1]} {r[3]}")
+    print(f"Wrote {args.out} and {args.run / 'summary.json'}")
+    sys.exit(1 if n_fail else 0)
+
+
+if __name__ == "__main__":
+    main()

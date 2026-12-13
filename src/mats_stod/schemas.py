@@ -141,6 +141,9 @@ class Edge(BaseModel):
     evidence: str | None = None
     origin: EdgeOrigin = "llm"
     confidence: float | None = None
+    #: Relationship label -> individual score, e.g. {"sequential": 1.0}. One edge per
+    #: node pair carries every relationship type that connects it (multi-relational DAG).
+    relations: dict[str, float] = Field(default_factory=dict)
 
     def key(self) -> tuple[str, str, str]:
         return (self.src, self.dst, self.type)

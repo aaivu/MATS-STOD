@@ -12,6 +12,7 @@ survives deduplication.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,8 +61,14 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
             f"{settings.translation.condition} requires max_parents: 0, max_pair_distance: null, "
             "transitive_reduction: false. Choose dag_raw_context for graph ablations."
         )
+    if (settings.relation.method == "sequential"
+            and not settings.translation.keeps_blank_line_blocks):
+        raise ValueError("relation.method: sequential needs translation.condition: "
+                         "connected_blocks (one structural block = one segment)")
     llm = graph_llm_for(settings, llm)
+    t_start = time.perf_counter()
     seg = segment_document(pair, settings, llm)
+    t_blocks = time.perf_counter()
     if settings.translation.condition == "independent_blocks":
         graph = DiscourseGraph(doc_id=pair.doc_id, segments=seg.segments)
         return DocumentGraph(
@@ -76,7 +83,10 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
                 "n_input_units": seg.stats["n_input_units"],
             },
         )
-    if settings.relation.method == "labse":
+    if settings.relation.method == "sequential":
+        from ..relation.sequential import SequentialEdgeInferrer
+        inferrer = SequentialEdgeInferrer(settings)
+    elif settings.relation.method == "labse":
         from ..relation.labse import LabseEdgeInferrer
         inferrer = LabseEdgeInferrer(settings)
     elif settings.relation.method == "bge_reranker":
@@ -112,6 +122,7 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
             raw_text=seg.document.raw_text,
         )
         audit.update(stats=assembly.as_dict())
+    t_graph = time.perf_counter()
 
     stats = graph_stats(graph)
     stats.update(
@@ -123,6 +134,11 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
             "n_structural_proposed": len(structural),
             "n_inferred_proposed": len(inferred.edges),
             "assembly": assembly.as_dict(),
+            # Wall-clock, CPU-side: parsing + block preparation, then edges + assembly.
+            "timing": {
+                "block_identification_s": round(t_blocks - t_start, 6),
+                "graph_construction_s": round(t_graph - t_blocks, 6),
+            },
         }
     )
     stats.update({f"inferrer_{k}": v for k, v in inferred.stats.items() if k != "inferrer"})
