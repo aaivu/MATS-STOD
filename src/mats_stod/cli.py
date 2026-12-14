@@ -445,16 +445,23 @@ def translate(
         checkpoint_context = (nullcontext(None) if direct else
                               SqliteSaver.from_conn_string(str(checkpoint_path(run))))
         with checkpoint_context as checkpointer:
-            for pair in pairs:
+            total_docs = len(pairs)
+            failed_docs: list[str] = []
+            for position, pair in enumerate(pairs, start=1):
+                typer.echo(f"[{position}/{total_docs}] translating {pair.doc_id} ...")
                 try:
                     result = translate_document(pair, settings, llm, checkpointer,
                                                 evaluate=not skip_evaluation and not dry_run)
                 except Exception as exc:
+                    # Log the failure and move on, so one bad document does not stop the run.
+                    typer.echo(f"[{position}/{total_docs}] FAILED {pair.doc_id}: {type(exc).__name__}")
                     run.log("document_failed", doc_id=pair.doc_id,
                             condition=settings.translation.condition,
                             error_type=type(exc).__name__, error=str(exc))
-                    raise
+                    failed_docs.append(pair.doc_id)
+                    continue
                 write_document_artifacts(run, result, trace)
+                typer.echo(f"[{position}/{total_docs}] done {pair.doc_id}")
                 if result.terminology_evaluation is not None:
                     terminology_scores.append(result.terminology_evaluation)
                 terminology_operational["candidates"] += result.stats.get(
@@ -497,14 +504,18 @@ def translate(
                     ),
                 )
 
+        if failed_docs:
+            typer.echo(f"Failed documents ({len(failed_docs)}/{total_docs}): " + ", ".join(failed_docs))
         evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
                                         skip=skip_evaluation, dry_run=dry_run, llm=llm,
                                         source_lang=settings.langs.source_name,
                                         target_lang=settings.langs.target_name, trace=trace)
         doc_scores, corpus = evaluation.documents, evaluation.corpus
+        # Failed documents have no records.json, so skip them here.
         flagged = [
             {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
             for p in pairs
+            if (run.path / f"documents/{p.doc_id}/records.json").exists()
             for r in run.read_json(f"documents/{p.doc_id}/records.json")
             for flag in r["flags"]
         ]

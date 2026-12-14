@@ -54,6 +54,8 @@ class OpenAICompatClient(LLMClient):
         if params.get("thinking_budget", self.settings.thinking_budget) == 0:            # new
             # Ask the server's chat template to skip reasoning.                        # new
             kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}  # new
+            # Ollama honours reasoning_effort="none"; without it gemma4 spends the whole budget on reasoning.
+            kwargs["reasoning_effort"] = "none"
         if schema is not None:
             kwargs["response_format"] = {"type": "json_object"}
 

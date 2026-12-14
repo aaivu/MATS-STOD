@@ -6,8 +6,10 @@
 run_name: server_model_smoke_test
 llm:
   provider: openai_compat
-  model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
+  model: gemma4:12b
   max_output_tokens: 4096
+  # 0 = no reasoning (client sends reasoning_effort="none").
+  thinking_budget: 0
   # Avoid reusing cached results while checking a new deployment.
   use_cache: false
 translation:

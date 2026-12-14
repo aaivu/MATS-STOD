@@ -117,6 +117,14 @@ class NerAgent:
     def __init__(self, settings: Settings, tagger: Tagger) -> None:
         self.settings = settings
         self.tagger = tagger
+        # The entity table is optional: without it, every entity goes to the model.
+        # Several tables are merged into one index, first table first.
+        self.index = None
+        if settings.ner.entity_table:
+            # Imported here because table.py imports NerModelError from this module.
+            from .table import entity_table_paths, load_entity_index
+            paths = tuple(str(Path(p)) for p in entity_table_paths(settings.ner.entity_table))
+            self.index = load_entity_index(paths, settings.langs.source, settings.langs.target)
 
     def extract(self, segment: Segment) -> NerRecord:
         text = segment.text
@@ -134,6 +142,7 @@ class NerAgent:
 
         allowed = set(self.settings.ner.entity_types)
         entities: list[Entity] = []
+        lookup_s = 0.0
         for item in raw:
             label = str(item.get("entity_group", "")).removeprefix("B-").removeprefix("I-")
             score = float(item.get("score", 0.0))
@@ -147,7 +156,17 @@ class NerAgent:
                 end -= 1
             if start >= end:
                 continue
-            entities.append(Entity(text=text[start:end], label=label,
-                                   char_start=start, char_end=end, score=round(score, 4)))
+            span = text[start:end]
+            target = table_name = None
+            if self.index is not None:
+                lookup_started = time.perf_counter()
+                found = self.index.lookup(span)
+                lookup_s += time.perf_counter() - lookup_started
+                if found is not None:
+                    target, table_name = found
+            entities.append(Entity(text=span, label=label,
+                                   char_start=start, char_end=end, score=round(score, 4),
+                                   target=target, target_source=table_name))
         return NerRecord(seg_id=segment.seg_id, model_fingerprint=self.tagger.fingerprint,
-                         entities=entities, latency_s=round(elapsed, 6))
+                         entities=entities, latency_s=round(elapsed, 6),
+                         lookup_latency_s=round(lookup_s, 6))

@@ -1,0 +1,27 @@
+# NER on, TWO entity tables (official terms first, then places/addresses), few-shot
+# guideline prompt (translate/v4_few_shot_ner), Sinhala to Tamil.
+# Same as ner_table_si-ta.yaml except for the table list and the run name.
+# The first table that has an entity wins, so an official term is never replaced by an address entry.
+run_name: ner_table_places_si-ta
+langs:
+  source: si
+  target: ta
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v4_few_shot_ner
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+paths:
+  runs: experiments/ner_table

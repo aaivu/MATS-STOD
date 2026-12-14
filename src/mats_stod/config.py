@@ -225,6 +225,9 @@ class NerSettings(BaseModel):
     min_score: float = Field(default=0.0, ge=0.0, le=1.0)
     device: int = -1  # -1 = CPU, 0 = first GPU
     stride: int = Field(default=64, ge=0)
+    #: Optional Sinhala-Tamil entity table (JSON list of {si, ta}, or CSV with si,ta columns).
+    #: Entities found in it get their approved Tamil term in the prompt; others go to the model.
+    entity_table: str | list[str] | None = None  # one path, or several in priority order
 
 class EvaluationSettings(BaseModel):
     primary_metric: str = "chrf++"

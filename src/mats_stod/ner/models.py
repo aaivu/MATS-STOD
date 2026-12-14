@@ -20,6 +20,10 @@ class Entity(BaseModel):
     char_start: int = Field(ge=0)
     char_end: int
     score: float
+    #: Approved target-language term from the entity table, or None when not in the table.
+    target: str | None = None
+    #: Name of the table that supplied `target` (file stem), e.g. "si-ta".
+    target_source: str | None = None
 
     @model_validator(mode="after")
     def check_span(self) -> Entity:
@@ -37,9 +41,15 @@ class NerRecord(BaseModel):
     model_fingerprint: str
     entities: list[Entity] = Field(default_factory=list)
     latency_s: float = 0.0
+    #: Time spent looking entities up in the entity tables (excluded from latency_s).
+    lookup_latency_s: float = 0.0
 
     def prompt_payload(self) -> list[dict[str, Any]]:
-        """Unique (text, type) pairs in order of first appearance."""
+        """Unique entities in order of first appearance.
+
+        Entities found in the entity table carry their approved "target" term; the others
+        have no "target" key and are left to the model.
+        """
         seen: set[tuple[str, str]] = set()
         payload: list[dict[str, Any]] = []
         for entity in sorted(self.entities, key=lambda e: e.char_start):
@@ -47,6 +57,9 @@ class NerRecord(BaseModel):
             if key in seen:
                 continue
             seen.add(key)
-            payload.append({"text": entity.text,
-                            "type": TYPE_NAMES.get(entity.label, entity.label)})
+            item: dict[str, Any] = {"text": entity.text,
+                                    "type": TYPE_NAMES.get(entity.label, entity.label)}
+            if entity.target is not None:
+                item["target"] = entity.target
+            payload.append(item)
         return payload

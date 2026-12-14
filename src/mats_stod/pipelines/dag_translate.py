@@ -34,6 +34,7 @@ from ..io.runs import RunDir
 from ..io.workflow_trace import WorkflowTrace
 from ..llm.client import CachedLLM
 from ..ner import NerAgent, NerRecord, build_tagger
+from ..ner.table import normalize_text
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
@@ -88,10 +89,15 @@ class DocumentTranslation:
 
 def _ner_stats(ner_records: list[NerRecord], settings: Settings) -> dict[str, Any]:
     by_type: dict[str, int] = {}
+    by_table: dict[str, int] = {}
     for record in ner_records:
         for entity in record.entities:
             by_type[entity.label] = by_type.get(entity.label, 0) + 1
+            if entity.target_source:
+                by_table[entity.target_source] = by_table.get(entity.target_source, 0) + 1
     return {
+        "ner_lookup_latency_s": round(sum(r.lookup_latency_s for r in ner_records), 6),
+        "n_ner_found_by_table": dict(sorted(by_table.items())),
         "ner_enabled": settings.ner.enabled,
         "n_ner_entities": sum(by_type.values()),
         "n_ner_segments_with_entities": sum(1 for r in ner_records if r.entities),
@@ -591,6 +597,26 @@ def translate_document(
     )
 
 
+def _entity_lookup_rows(result: DocumentTranslation) -> list[dict[str, Any]]:
+    """One row per entity: whether the entity table had it, and whether its term reached the output."""
+    outputs = {record.seg_id: record.target_text for record in result.records}
+    rows: list[dict[str, Any]] = []
+    for ner_record in result.ner:
+        output = normalize_text(outputs.get(ner_record.seg_id, ""))
+        for entity in ner_record.entities:
+            term = entity.target
+            rows.append({
+                "seg_id": ner_record.seg_id,
+                "source_text": entity.text,
+                "type": entity.label,
+                "status": "found" if term is not None else "not_found",
+                "target_term": term,
+                "table": entity.target_source,
+                "term_in_output": (normalize_text(term) in output) if term is not None else None,
+            })
+    return rows
+
+
 def write_document_artifacts(
     run: RunDir, result: DocumentTranslation, trace: WorkflowTrace | None = None,
 ) -> None:
@@ -606,6 +632,8 @@ def write_document_artifacts(
         run.write_json(f"documents/{result.doc_id}/terminology.json", result.terminology)
     if result.ner:
         run.write_json(f"documents/{result.doc_id}/ner.json", result.ner)
+        run.write_json(f"documents/{result.doc_id}/entity_lookup.json",
+                       _entity_lookup_rows(result))
     if result.terminology_evaluation is not None:
         run.write_json(
             f"documents/{result.doc_id}/terminology_evaluation.json",
