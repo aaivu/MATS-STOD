@@ -47,6 +47,7 @@ from mats_stod.config import Settings
 from mats_stod.evaluation.metrics import score_corpus, score_document
 from mats_stod.io.text import estimate_tokens
 from mats_stod.parsing.plaintext import PlainTextParser
+from mats_stod.relation.lexical import METHODS, tfidf_similarity
 
 EXCEL_CELL_LIMIT = 32000
 SEQUENTIAL = "sequential"
@@ -194,7 +195,8 @@ class Checks:
 
 
 def analyse_document(d: Path, settings: Settings, expect: str | None, event: dict | None,
-                     trace: dict | None = None, expect_threshold: float | None = None):
+                     trace: dict | None = None, expect_threshold: float | None = None,
+                     expect_analyzer: str | None = None, expect_ngram: list[int] | None = None):
     doc_id = d.name
     ev = load(d / "evaluation_input.json")
     source, reference = ev["source"], ev.get("reference")
@@ -288,6 +290,14 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         c.add(f"lexical threshold = configured {thr}" + (f" (expected {expect_threshold})" if expect_threshold is not None else ""),
               gs.get("inferrer_lexical_threshold") == thr and (expect_threshold is None or abs(thr - expect_threshold) < 1e-12),
               f"graph stats {gs.get('inferrer_lexical_threshold')}")
+        analyzer = settings.relation.lexical_analyzer
+        ngram = list(settings.relation.lexical_ngram_range)
+        c.add(f"lexical representation = configured {analyzer} {ngram}"
+              + (f" (expected {expect_analyzer} {expect_ngram})" if expect_analyzer or expect_ngram else ""),
+              gs.get("inferrer_lexical_analyzer") == analyzer and gs.get("inferrer_lexical_ngram_range") == ngram
+              and (expect_analyzer is None or analyzer == expect_analyzer)
+              and (expect_ngram is None or ngram == list(expect_ngram)),
+              f"graph stats {gs.get('inferrer_lexical_analyzer')} {gs.get('inferrer_lexical_ngram_range')}")
         sm = sims if sims is not None else []
         ok_matrix = (sims is not None and gs.get("inferrer_similarity_ids") == ids and len(sm) == n
                      and all(len(row) == n for row in sm))
@@ -296,6 +306,12 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
             c.add("similarity matrix symmetric, scores in [0, 1]",
                   all(abs(sm[i][j] - sm[j][i]) <= 1e-6 and -1e-6 <= sm[i][j] <= 1 + 1e-6
                       for i in range(n) for j in range(n)))
+            p0 = next((k for k, v in METHODS.items()
+                       if v["analyzer"] == analyzer and list(v["ngram_range"]) == ngram), None)
+            again = tfidf_similarity([s_["text"] for s_ in segments], analyzer, tuple(ngram)).matrix
+            c.add(f"similarity matrix = P0 implementation ({p0}) recomputed on the segments",
+                  p0 is not None and all(abs(sm[i][j] - float(again[i, j])) <= 1e-6
+                                         for i in range(n) for j in range(n)))
             by_pair = {(order[e["src"]], order[e["dst"]]): e for e in edges}
             c.add("all sequential edges retained (Si -> Si+1, score 1.0)",
                   all((k, k + 1) in by_pair and by_pair[(k, k + 1)].get("relations", {}).get(SEQUENTIAL) == 1.0
@@ -435,6 +451,10 @@ def main() -> None:
     ap.add_argument("--expect", choices=["sequential_only", "lexical"], default=None)
     ap.add_argument("--expect-threshold", type=float, default=None,
                     help="with --expect lexical: the lexical threshold the run must have used")
+    ap.add_argument("--expect-analyzer", choices=["word", "char_wb"], default=None,
+                    help="with --expect lexical: the analyzer the run must have used")
+    ap.add_argument("--expect-ngram", type=int, nargs=2, default=None, metavar=("MIN", "MAX"),
+                    help="with --expect lexical: the n-gram range the run must have used")
     ap.add_argument("--split", type=Path, default=None,
                     help="split JSON (e.g. configs/splits/P0_dev_split.json): report only its --portion")
     ap.add_argument("--portion", choices=["dev", "test"], default="test")
@@ -456,7 +476,8 @@ def main() -> None:
     rows, seg_rows, val_rows, reusable = [], [], [], []
     for d in docs:
         row, segs, checks, reuse = analyse_document(d, settings, args.expect, events.get(d.name),
-                                                    traces.get(d.name), args.expect_threshold)
+                                                    traces.get(d.name), args.expect_threshold,
+                                                    args.expect_analyzer, args.expect_ngram)
         rows.append(row)
         seg_rows += segs
         val_rows += checks
