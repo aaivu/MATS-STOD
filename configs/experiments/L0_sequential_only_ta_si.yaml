@@ -1,0 +1,28 @@
+# Experiment L0 (ta -> si): sequential-only DAG, Tamil source, Sinhala target.
+# Identical to L0_sequential_only.yaml (si -> ta) except the direction, the memory
+# prompt (memory/v2_ta_si), run_name and cache path. One blank-line block = one segment
+# = one DAG node; edges Si -> Si+1 only; context = GRAFT memory of the direct parent.
+# Run with --source ta --target si (the langs block below makes the config self-describing).
+run_name: L0_sequential_only_ta_si
+langs:
+  source: ta
+  target: si
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_L0_sequential_only_ta_si.sqlite
+relation:
+  method: sequential
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_ta_si
+  request_token_limit: 16000
