@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import re
+import sqlite3
 import statistics
 import sys
 import time
@@ -49,6 +50,7 @@ from mats_stod.parsing.plaintext import PlainTextParser
 
 EXCEL_CELL_LIMIT = 32000
 SEQUENTIAL = "sequential"
+LEXICAL = "lexical"
 LEAK_MIN_CHARS = 40  # reference paragraphs shorter than this are too generic to test
 SESSION_GAP_S = 7200  # longer than any single document attempt: a gap this long is a new session
 
@@ -118,6 +120,61 @@ def failure_events(run: Path) -> dict[str, list[dict]]:
     return out
 
 
+def trace_by_doc(run: Path) -> dict[str, dict]:
+    """Per-document LLM call accounting from the workflow trace, over all sessions.
+
+    Reads the incremental journal (.workflow_trace.sqlite), which survives a run that
+    was stopped by the time guard; falls back to workflow_trace.json. Per purpose:
+    provider calls (newly executed), cache hits, errors, retry calls (attempt > 1) and
+    the summed latency of the newly executed calls; plus segments whose stage was
+    reused from a checkpoint (a resumed run).
+    """
+    entries: list[tuple[str, dict]] = []
+    journal = run / ".workflow_trace.sqlite"
+    if journal.exists():
+        con = sqlite3.connect(journal)
+        try:
+            for kind, payload, outcome in con.execute(
+                    "SELECT kind, payload, outcome FROM trace_entries "
+                    "WHERE kind IN ('prompt_call', 'stage') ORDER BY id"):
+                entries.append((kind, {**json.loads(payload), **json.loads(outcome or "{}")}))
+        finally:
+            con.close()
+    elif (run / "workflow_trace.json").exists():
+        t = load(run / "workflow_trace.json")
+        entries = [("prompt_call", c) for c in t.get("prompt_calls", [])] + \
+                  [("stage", st) for st in t.get("stages", [])]
+    out: dict[str, dict] = {}
+    for kind, e in entries:
+        doc = e.get("doc_id")
+        if not doc:
+            continue
+        acc = out.setdefault(doc, {"checkpoint_reused_stages": 0})
+        if kind == "stage":
+            if e.get("status") == "checkpoint_reused":
+                acc["checkpoint_reused_stages"] += 1
+            continue
+        p = acc.setdefault(e.get("purpose", "unknown"), {
+            "provider_calls": 0, "cache_hits": 0, "errors": 0, "retry_calls": 0, "latency_s": 0.0})
+        status = e.get("status")
+        if status == "provider_response":
+            p["provider_calls"] += 1
+            p["latency_s"] += float(e.get("latency_s") or 0.0)
+        elif status == "cache_hit":
+            p["cache_hits"] += 1
+        elif status and "error" in status:
+            p["errors"] += 1
+        if (e.get("attempt") or 1) > 1:
+            p["retry_calls"] += 1
+    return out
+
+
+def split_doc_ids(path: Path | None, portion: str) -> set[str] | None:
+    if path is None:
+        return None
+    return set(load(path)[portion])
+
+
 def mean(values):
     values = [v for v in values if v is not None]
     return round(statistics.mean(values), 4) if values else None
@@ -136,7 +193,8 @@ class Checks:
         return all(r[2] for r in self.rows)
 
 
-def analyse_document(d: Path, settings: Settings, expect: str | None, event: dict | None):
+def analyse_document(d: Path, settings: Settings, expect: str | None, event: dict | None,
+                     trace: dict | None = None, expect_threshold: float | None = None):
     doc_id = d.name
     ev = load(d / "evaluation_input.json")
     source, reference = ev["source"], ev.get("reference")
@@ -167,11 +225,24 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "doc_id": doc_id, "ids": ids, "matrix": matrix, "weights": weights,
         "edges": [{"src": e["src"], "dst": e["dst"], "type": e["type"],
                    "relation_types": sorted(e.get("relations", {})), "relations": e.get("relations", {}),
-                   "confidence": e.get("confidence")} for e in edges],
+                   "scores": e.get("scores", {}), "confidence": e.get("confidence")} for e in edges],
     })
+    sims = gs.get("inferrer_similarity_matrix")
+    if sims is not None:
+        dump(d / "similarity.json", {
+            "doc_id": doc_id, "ids": gs.get("inferrer_similarity_ids"),
+            "analyzer": gs.get("inferrer_lexical_analyzer"), "ngram_range": gs.get("inferrer_lexical_ngram_range"),
+            "threshold": gs.get("inferrer_lexical_threshold"), "matrix": sims,
+        })
 
     seq_edges = [e for e in edges if SEQUENTIAL in e.get("relations", {})]
     non_seq = [e for e in edges if SEQUENTIAL not in e.get("relations", {})]
+    # P0 definitions: "additional" = non-consecutive edges (j - i >= 2).
+    additional = [e for e in edges if order[e["dst"]] - order[e["src"]] >= 2]
+    lexical_labelled = [e for e in edges if LEXICAL in e.get("relations", {})]
+    eligible = (n - 1) * (n - 2) // 2 if n >= 2 else 0
+    n_parents = [len(parents[sid]) for sid in ids]
+    with_extra = {e["dst"] for e in additional}
     blocks = PlainTextParser().parse(source, doc_id=doc_id, source_lang=settings.langs.source).blocks
 
     # ---- validation -------------------------------------------------------------
@@ -204,6 +275,43 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
     if n:
         c.add("first segment has no parents / no context",
               not parents[ids[0]] and not records.get(ids[0], {}).get("context_seg_ids"))
+    c.add("each direct parent used once (several relation labels do not duplicate context)",
+          all(len(set(contexts.get(sid, {}).get("parent_ids", []))) == len(contexts.get(sid, {}).get("parent_ids", []))
+              for sid in ids)
+          and all(len(set(r.get("context_seg_ids", []))) == len(r.get("context_seg_ids", [])) for r in records.values()))
+    if memories:
+        versions = sorted({m.get("prompt_version") for m in memories.values()})
+        c.add(f"memory prompt = {settings.memory.prompt_version}",
+              versions == [settings.memory.prompt_version], ", ".join(map(str, versions)))
+    if expect == "lexical":
+        thr = settings.relation.lexical_threshold
+        c.add(f"lexical threshold = configured {thr}" + (f" (expected {expect_threshold})" if expect_threshold is not None else ""),
+              gs.get("inferrer_lexical_threshold") == thr and (expect_threshold is None or abs(thr - expect_threshold) < 1e-12),
+              f"graph stats {gs.get('inferrer_lexical_threshold')}")
+        sm = sims if sims is not None else []
+        ok_matrix = (sims is not None and gs.get("inferrer_similarity_ids") == ids and len(sm) == n
+                     and all(len(row) == n for row in sm))
+        c.add("similarity matrix saved for every segment pair", ok_matrix)
+        if ok_matrix:
+            c.add("similarity matrix symmetric, scores in [0, 1]",
+                  all(abs(sm[i][j] - sm[j][i]) <= 1e-6 and -1e-6 <= sm[i][j] <= 1 + 1e-6
+                      for i in range(n) for j in range(n)))
+            by_pair = {(order[e["src"]], order[e["dst"]]): e for e in edges}
+            c.add("all sequential edges retained (Si -> Si+1, score 1.0)",
+                  all((k, k + 1) in by_pair and by_pair[(k, k + 1)].get("relations", {}).get(SEQUENTIAL) == 1.0
+                      for k in range(n - 1)))
+            c.add(f"every non-consecutive edge is lexical with similarity > {thr}",
+                  all(LEXICAL in e.get("relations", {}) and e["relations"][LEXICAL] > thr for e in additional))
+            c.add(f"every lexical label has similarity > {thr} and equals the matrix",
+                  all(e["relations"][LEXICAL] > thr
+                      and abs(e["relations"][LEXICAL] - sm[order[e["src"]]][order[e["dst"]]]) <= 1e-6
+                      for e in lexical_labelled))
+            missing = [(i, j) for i in range(n) for j in range(i + 1, n) if sm[i][j] > thr
+                       and LEXICAL not in by_pair.get((i, j), {}).get("relations", {})]
+            c.add(f"every pair with similarity > {thr} has a lexical edge", not missing, str(missing[:5]))
+            c.add("every edge stores its lexical score (also sequential-only edges)",
+                  all(abs(e.get("scores", {}).get(LEXICAL, -1) - sm[order[e["src"]]][order[e["dst"]]]) <= 1e-6
+                      for e in edges))
     if expect == "sequential_only":
         c.add("N-1 sequential edges", len(seq_edges) == max(n - 1, 0) == len(edges),
               f"sequential={len(seq_edges)} edges={len(edges)} N={n}")
@@ -232,6 +340,9 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
     elapsed = event.get("elapsed_s") if event else None
     translation_s = round(elapsed - (block_s or 0) - (graph_s or 0), 3) if elapsed is not None else None
     llm_latency = round(sum(r.get("latency_s", 0.0) for r in records.values()), 3)
+    tr = trace or {}
+    t_calls = tr.get("translation", {})
+    m_calls = tr.get("memory_extraction", {})
     seg_rows, ctx_tokens = [], []
     for s in segments:
         sid = s["seg_id"]
@@ -250,7 +361,18 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "n_initial_blocks": len(blocks), "n_segments": n, "n_dag_nodes": len(graph["segments"]),
         "n_edges": len(edges), "n_sequential_edges": len(seq_edges), "n_non_sequential_edges": len(non_seq),
         "avg_direct_parents_per_segment": round(len(edges) / n, 4) if n else 0.0,
-        "block_identification_s": block_s, "graph_construction_s": graph_s,
+        "n_eligible_nonsequential_pairs": eligible,
+        "n_lexical_labelled_edges": len(lexical_labelled),
+        "n_additional_nonsequential_edges": len(additional),
+        "nonsequential_edge_density": round(len(additional) / eligible, 6) if eligible else None,
+        "avg_additional_parents_per_node": round(len(additional) / n, 6) if n else None,
+        "max_direct_parents": max(n_parents, default=0),
+        "pct_nodes_with_additional_context": round(100 * len(with_extra) / n, 4) if n else None,
+        "block_identification_s": block_s,
+        "tfidf_vectorization_s": gs.get("inferrer_tfidf_vectorization_s"),
+        "similarity_s": gs.get("inferrer_similarity_s"),
+        "edge_construction_s": gs.get("inferrer_edge_construction_s"),
+        "graph_construction_s": graph_s,
         "translation_s": translation_s, "translation_llm_latency_s": llm_latency,
         "document_processing_s": elapsed,
         # Partial when part of the document was translated in an earlier (interrupted) session.
@@ -264,6 +386,15 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "translation_tokens_out": sum(r.get("tokens_out", 0) for r in records.values()),
         "memory_tokens_in": sum(m.get("tokens_in", 0) for m in memories.values()),
         "memory_tokens_out": sum(m.get("tokens_out", 0) for m in memories.values()),
+        # Workflow trace, all sessions: newly executed provider calls vs cache hits / retries.
+        "memory_extraction_llm_latency_s": round(m_calls.get("latency_s", 0.0), 3) if trace else None,
+        "translation_provider_calls": t_calls.get("provider_calls") if trace else None,
+        "translation_cache_hits": t_calls.get("cache_hits") if trace else None,
+        "translation_retry_calls": t_calls.get("retry_calls") if trace else None,
+        "memory_provider_calls": m_calls.get("provider_calls") if trace else None,
+        "memory_cache_hits": m_calls.get("cache_hits") if trace else None,
+        "memory_retry_calls": m_calls.get("retry_calls") if trace else None,
+        "checkpoint_reused_stages": tr.get("checkpoint_reused_stages") if trace else None,
         "context_tokens_total_est": sum(ctx_tokens),
         "context_tokens_avg_per_segment_est": round(sum(ctx_tokens) / n, 2) if n else 0.0,
         "n_flagged_segments": sum(1 for r in records.values() if r.get("flags")),
@@ -278,9 +409,16 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
 DOC_COLUMNS = [
     "doc_id", "source", "translation", "reference", "bleu", "chrf++",
     "n_initial_blocks", "n_segments", "n_dag_nodes", "n_edges", "n_sequential_edges", "n_non_sequential_edges",
-    "avg_direct_parents_per_segment", "block_identification_s", "graph_construction_s", "translation_s",
-    "translation_llm_latency_s", "document_processing_s", "timing_partial", "relationship_llm_calls",
-    "translation_llm_calls", "memory_llm_calls", "memory_segments_retried", "translation_tokens_in", "translation_tokens_out",
+    "avg_direct_parents_per_segment", "n_eligible_nonsequential_pairs", "n_lexical_labelled_edges",
+    "n_additional_nonsequential_edges", "nonsequential_edge_density", "avg_additional_parents_per_node",
+    "max_direct_parents", "pct_nodes_with_additional_context",
+    "block_identification_s", "tfidf_vectorization_s", "similarity_s", "edge_construction_s",
+    "graph_construction_s", "translation_s",
+    "translation_llm_latency_s", "memory_extraction_llm_latency_s", "document_processing_s", "timing_partial",
+    "relationship_llm_calls", "translation_llm_calls", "memory_llm_calls", "memory_segments_retried",
+    "translation_provider_calls", "translation_cache_hits", "translation_retry_calls",
+    "memory_provider_calls", "memory_cache_hits", "memory_retry_calls", "checkpoint_reused_stages",
+    "translation_tokens_in", "translation_tokens_out",
     "memory_tokens_in", "memory_tokens_out", "context_tokens_total_est", "context_tokens_avg_per_segment_est",
     "n_flagged_segments", "validation_passed",
 ]
@@ -294,7 +432,12 @@ def main() -> None:
     ap.add_argument("--run", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--experiment-id", default=None)
-    ap.add_argument("--expect", choices=["sequential_only"], default=None)
+    ap.add_argument("--expect", choices=["sequential_only", "lexical"], default=None)
+    ap.add_argument("--expect-threshold", type=float, default=None,
+                    help="with --expect lexical: the lexical threshold the run must have used")
+    ap.add_argument("--split", type=Path, default=None,
+                    help="split JSON (e.g. configs/splits/P0_dev_split.json): report only its --portion")
+    ap.add_argument("--portion", choices=["dev", "test"], default="test")
     ap.add_argument("--hardware", type=Path, default=None, help="hardware.json written by the notebook")
     ap.add_argument("--timing", type=Path, default=None, help="notebook timing JSON (model load, wall times)")
     args = ap.parse_args()
@@ -304,12 +447,16 @@ def main() -> None:
     settings = Settings.model_validate(cfg)
     exp_id = args.experiment_id or settings.run_name
     events = doc_events(args.run)
+    keep = split_doc_ids(args.split, args.portion)
     docs = sorted(p for p in (args.run / "documents").iterdir()
-                  if (p / "stats.json").exists() and (p / "translation.txt").exists())
+                  if (p / "stats.json").exists() and (p / "translation.txt").exists()
+                  and (keep is None or p.name in keep))
+    traces = trace_by_doc(args.run)
 
     rows, seg_rows, val_rows, reusable = [], [], [], []
     for d in docs:
-        row, segs, checks, reuse = analyse_document(d, settings, args.expect, events.get(d.name))
+        row, segs, checks, reuse = analyse_document(d, settings, args.expect, events.get(d.name),
+                                                    traces.get(d.name), args.expect_threshold)
         rows.append(row)
         seg_rows += segs
         val_rows += checks
@@ -322,6 +469,8 @@ def main() -> None:
     corpus = (score_corpus([r["translation"] for r in scored], [r["reference"] for r in scored],
                            settings.evaluation) if scored else None)
     failures = failure_events(args.run)
+    if keep is not None:
+        failures = {k: v for k, v in failures.items() if k in keep}
     done = {r["doc_id"] for r in rows}
     failed_docs = sorted(set(failures) - done)         # still failed at the end
     recovered = sorted(set(failures) & done)           # failed once, translated on a later attempt
@@ -343,6 +492,13 @@ def main() -> None:
         "translation_model": settings.llm.model,
         "relation_method": settings.relation.method,
         "translation_condition": settings.translation.condition,
+        "translation_prompt": settings.translation.prompt_version,
+        "memory_prompt": settings.memory.prompt_version,
+        "lexical_analyzer": settings.relation.lexical_analyzer if settings.relation.method == "lexical_tfidf" else None,
+        "lexical_ngram_range": (str(list(settings.relation.lexical_ngram_range))
+                                if settings.relation.method == "lexical_tfidf" else None),
+        "lexical_threshold": settings.relation.lexical_threshold if settings.relation.method == "lexical_tfidf" else None,
+        "document_selection": f"{args.split} [{args.portion}]" if args.split else "all documents in the run",
         "n_documents_translated": n_docs,
         "n_documents_failed": len(failed_docs),
         "failed_doc_ids": ", ".join(failed_docs),
@@ -365,14 +521,39 @@ def main() -> None:
         "n_dag_nodes_total": total("n_dag_nodes"),
         "n_sequential_edges_total": total("n_sequential_edges"),
         "n_non_sequential_edges_total": total("n_non_sequential_edges"),
+        "n_eligible_nonsequential_pairs_total": total("n_eligible_nonsequential_pairs"),
+        "n_lexical_labelled_edges_total": total("n_lexical_labelled_edges"),
+        "n_additional_nonsequential_edges_total": total("n_additional_nonsequential_edges"),
+        "docmean_nonsequential_edge_density": mean([r["nonsequential_edge_density"] for r in rows]),
+        "pooled_nonsequential_edge_density": (round(total("n_additional_nonsequential_edges")
+                                                    / total("n_eligible_nonsequential_pairs"), 6)
+                                              if total("n_eligible_nonsequential_pairs") else None),
+        "docmean_avg_additional_parents_per_node": mean([r["avg_additional_parents_per_node"] for r in rows]),
+        "pooled_additional_parents_per_node": (round(total("n_additional_nonsequential_edges") / n_segments, 6)
+                                               if n_segments else None),
+        "docmean_avg_direct_parents_per_segment": mean([r["avg_direct_parents_per_segment"] for r in rows]),
+        "max_direct_parents": max((r["max_direct_parents"] for r in rows), default=None),
+        "docmean_max_direct_parents": mean([r["max_direct_parents"] for r in rows]),
+        "docmean_pct_nodes_with_additional_context": mean([r["pct_nodes_with_additional_context"] for r in rows]),
         "n_edges_total": total("n_edges"),
         "avg_segments_per_document": round(n_segments / n_docs, 4) if n_docs else None,
         "avg_edges_per_document": round(total("n_edges") / n_docs, 4) if n_docs else None,
         "avg_direct_parents_per_segment": round(total("n_edges") / n_segments, 4) if n_segments else None,
         "block_identification_s_total": total("block_identification_s"),
+        "tfidf_vectorization_s_total": total("tfidf_vectorization_s"),
+        "similarity_s_total": total("similarity_s"),
+        "edge_construction_s_total": total("edge_construction_s"),
         "graph_construction_s_total": total("graph_construction_s"),
         "translation_s_total": total("translation_s"),
         "translation_llm_latency_s_total": total("translation_llm_latency_s"),
+        "memory_extraction_llm_latency_s_total": total("memory_extraction_llm_latency_s"),
+        "translation_provider_calls_total": total("translation_provider_calls"),
+        "translation_cache_hits_total": total("translation_cache_hits"),
+        "translation_retry_calls_total": total("translation_retry_calls"),
+        "memory_provider_calls_total": total("memory_provider_calls"),
+        "memory_cache_hits_total": total("memory_cache_hits"),
+        "memory_retry_calls_total": total("memory_retry_calls"),
+        "checkpoint_reused_stages_total": total("checkpoint_reused_stages"),
         "document_processing_s_total": total("document_processing_s"),
         "avg_document_processing_s": mean([r["document_processing_s"] for r in rows]),
         "n_documents_timing_partial": sum(r["timing_partial"] for r in rows),

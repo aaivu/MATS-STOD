@@ -34,7 +34,7 @@ EDGE_TYPES: tuple[str, ...] = (
     "graft_dependency",
 )
 
-EdgeOrigin = Literal["structural", "llm", "embedding", "reranker", "nli"]
+EdgeOrigin = Literal["structural", "llm", "embedding", "reranker", "nli", "lexical"]
 
 
 class ValidationErrorCode(str, Enum):  # noqa: UP042 - StrEnum changes JSON output
@@ -144,6 +144,9 @@ class Edge(BaseModel):
     #: Relationship label -> individual score, e.g. {"sequential": 1.0}. One edge per
     #: node pair carries every relationship type that connects it (multi-relational DAG).
     relations: dict[str, float] = Field(default_factory=dict)
+    #: Every relationship score computed for this pair, also for labels below their
+    #: threshold, e.g. {"sequential": 1.0, "lexical": 0.05} on a sequential-only edge.
+    scores: dict[str, float] = Field(default_factory=dict)
 
     def key(self) -> tuple[str, str, str]:
         return (self.src, self.dst, self.type)

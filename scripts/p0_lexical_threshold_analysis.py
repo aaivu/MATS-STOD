@@ -29,7 +29,6 @@ import random
 import statistics
 import sys
 import time
-import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -37,7 +36,6 @@ import numpy as np
 import sklearn
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from sklearn.feature_extraction.text import TfidfVectorizer
 
 from mats_stod.config import load_settings
 from mats_stod.io.parallel import load_parallel
@@ -45,6 +43,7 @@ from mats_stod.llm.client import CachedLLM
 from mats_stod.llm.fake import FakeLLM
 from mats_stod.llm.ledger import CallLedger
 from mats_stod.pipelines.segment_pipeline import segment_document
+from mats_stod.relation.lexical import COMMON, METHODS, tfidf_similarity
 
 EXPERIMENT_ID = "P0_lexical_threshold_analysis"
 L0_CONFIG = "configs/experiments/L0_sequential_only.yaml"
@@ -53,69 +52,17 @@ TOL = 1e-6
 EXCEL_CELL_LIMIT = 32000
 
 
-# ---- lexical feature extraction -------------------------------------------------------
-
-_JOINERS = {"‌", "‍"}  # ZWNJ / ZWJ: part of Sinhala conjuncts and Tamil spellings
-_INNER = {".", "/", "-"}         # kept inside reference IDs and numbers: 2015.10.02, MPA/01/2020
-
-
-def nfc(text: str) -> str:
-    return unicodedata.normalize("NFC", text)
-
-
-def _word_char(ch: str) -> bool:
-    """Letters, combining marks (Sinhala/Tamil vowel signs, virama), digits, ZWJ/ZWNJ."""
-    return ch in _JOINERS or unicodedata.category(ch)[0] in "LMN"
-
-
-def word_tokens(text: str) -> list[str]:
-    """Unicode-aware word tokens: no split inside a word at a vowel sign, virama or ZWJ,
-    single-character tokens kept, '.', '/', '-' kept between word characters so that
-    dates, numbers and reference identifiers stay one token. No lowercasing, no stop words."""
-    text = nfc(text)
-    tokens, cur, i, n = [], [], 0, len(text)
-    while i < n:
-        ch = text[i]
-        if _word_char(ch):
-            cur.append(ch)
-        elif ch in _INNER and cur and i + 1 < n and _word_char(text[i + 1]):
-            cur.append(ch)
-        elif cur:
-            tokens.append("".join(cur))
-            cur = []
-        i += 1
-    if cur:
-        tokens.append("".join(cur))
-    return tokens
-
-
-COMMON = {"norm": "l2", "use_idf": True, "smooth_idf": True, "sublinear_tf": False,
-          "min_df": 1, "max_df": 1.0, "max_features": None, "lowercase": False,
-          "stop_words": None}
-METHODS = {
-    "L1_word_1_1": {"label": "L1 word (1,1)", "analyzer": word_tokens, "ngram_range": (1, 1)},
-    "L2_char_3_3": {"label": "L2 char (3,3)", "analyzer": "char_wb", "ngram_range": (3, 3), "preprocessor": nfc},
-    "L3_char_4_4": {"label": "L3 char (4,4)", "analyzer": "char_wb", "ngram_range": (4, 4), "preprocessor": nfc},
-    "L4_char_3_5": {"label": "L4 char (3,5)", "analyzer": "char_wb", "ngram_range": (3, 5), "preprocessor": nfc},
-}
-
+# ---- lexical feature extraction: the shared implementation used by L1-L4 -----------------
 
 def similarity_matrix(texts: list[str], method: str) -> tuple[np.ndarray, int, float]:
     """Cosine similarity of the document's segments (TF-IDF fitted on this document only).
 
-    Returns (matrix, vocabulary size, raw min/max violation for validation). Rows are
-    L2-normalised, so cosine = dot product. A segment with no features has a zero row and
-    similarity 0 to everything; an empty vocabulary gives an all-zero matrix.
+    Returns (matrix, vocabulary size, raw min/max violation for validation); see
+    mats_stod.relation.lexical.tfidf_similarity, which L1-L4 use for their edges.
     """
-    n = len(texts)
-    spec = {k: v for k, v in METHODS[method].items() if k != "label"}
-    try:
-        x = TfidfVectorizer(**COMMON, **spec).fit_transform(texts)
-    except ValueError:  # empty vocabulary
-        return np.zeros((n, n)), 0, 0.0
-    s = (x @ x.T).toarray()
-    violation = float(max(0.0, -s.min(), s.max() - 1.0))
-    return np.clip(s, 0.0, 1.0), x.shape[1], violation
+    spec = METHODS[method]
+    result = tfidf_similarity(texts, spec["analyzer"], spec["ngram_range"])
+    return result.matrix, result.vocabulary_size, result.raw_violation
 
 
 # ---- data -----------------------------------------------------------------------------

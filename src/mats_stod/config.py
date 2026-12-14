@@ -300,7 +300,8 @@ class RelationSettings(BaseModel):
     """How contextual relationships are identified: the LLM (GRAFT), LaBSE similarity,
     the BGE cross-encoder reranker, or zero-shot NLI."""
 
-    method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba", "sequential"] = "llm"
+    method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba", "sequential",
+                    "lexical_tfidf"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
     #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).
@@ -328,6 +329,11 @@ class RelationSettings(BaseModel):
     dcba_temperature: float = Field(default=0.20, gt=0.0)
     #: DCBA: contextual contribution alpha; the original embedding keeps 1 - alpha.
     dcba_alpha: float = Field(default=0.30, ge=0.0, le=1.0)
+    #: Lexical TF-IDF (L1-L4): "word" (Unicode-aware tokens, (1,1)) or "char_wb".
+    lexical_analyzer: Literal["word", "char_wb"] = "word"
+    lexical_ngram_range: tuple[int, int] = (1, 1)
+    #: Lexical edge i -> j (i < j) when cosine similarity > this value (strictly).
+    lexical_threshold: float = Field(default=0.10, ge=0.0, le=1.0)
     #: DCBA: attention aggregation layers (only one is implemented).
     dcba_layers: int = Field(default=1, ge=1, le=1)
     #: DCBA: a block may not attend to itself.

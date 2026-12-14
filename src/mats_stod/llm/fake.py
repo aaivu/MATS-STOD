@@ -118,7 +118,9 @@ def _echo(messages: list[Message], params: dict[str, Any]) -> str:
         )
     if prompt.startswith("You identify domain-specific terminology"):
         return json.dumps({"terms": []})
-    if prompt.startswith("GRAFT local memory extraction:"):
+    # memory/v1 starts with this line; memory/v2_* prompts end with the completed translation.
+    if prompt.startswith("GRAFT local memory extraction:") or (
+            "noun_pronoun" in prompt and "Completed translation:" in prompt):
         return json.dumps({"noun_pronoun": [], "entities": [], "phrases": [],
                            "connectives": [], "summary": "Offline demonstration memory."})
     if "Decision:" in prompt:

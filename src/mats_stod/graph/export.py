@@ -85,6 +85,7 @@ def write_graphml(graph: DiscourseGraph, path: str | Path) -> Path:
             evidence=e.evidence or "",
             confidence="" if e.confidence is None else float(e.confidence),
             relations=json.dumps(e.relations, ensure_ascii=False, sort_keys=True),
+            scores=json.dumps(e.scores, ensure_ascii=False, sort_keys=True),
         )
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
