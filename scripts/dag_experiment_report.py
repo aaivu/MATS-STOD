@@ -29,9 +29,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import statistics
 import sys
 import time
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 import networkx as nx
@@ -47,6 +50,7 @@ from mats_stod.parsing.plaintext import PlainTextParser
 EXCEL_CELL_LIMIT = 32000
 SEQUENTIAL = "sequential"
 LEAK_MIN_CHARS = 40  # reference paragraphs shorter than this are too generic to test
+SESSION_GAP_S = 7200  # longer than any single document attempt: a gap this long is a new session
 
 
 def load(path: Path):
@@ -80,6 +84,38 @@ def doc_events(run: Path) -> dict[str, dict]:
             if rec.get("event") == "translated":
                 events.setdefault(rec["doc_id"], rec)
     return events
+
+
+def failure_events(run: Path) -> dict[str, list[dict]]:
+    """Every `document_failed` event per document (one per failed attempt), in log order.
+
+    Adds `time_lost_s`: the time from the previous log event to the failure, i.e. the
+    time spent on the attempt that failed. The log has no session-start event, so a gap
+    longer than SESSION_GAP_S is taken as a session boundary and left empty (None).
+    """
+    out: dict[str, list[dict]] = {}
+    log = run / "log.jsonl"
+    if not log.exists():
+        return out
+    prev_ts = None
+    for line in log.read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        ts = datetime.fromisoformat(rec["ts"]) if rec.get("ts") else None
+        gap = round((ts - prev_ts).total_seconds(), 1) if ts and prev_ts else None
+        if rec.get("event") == "document_failed":
+            seg = re.search(r"for (\S+-s\d{4})", rec.get("error", ""))
+            out.setdefault(rec["doc_id"], []).append({
+                "doc_id": rec["doc_id"],
+                "attempt": len(out.get(rec["doc_id"], [])) + 1,
+                "ts": rec.get("ts"),
+                "error_type": rec.get("error_type"),
+                "failed_seg_id": seg.group(1) if seg else None,
+                "time_lost_s": gap if gap is not None and gap <= SESSION_GAP_S else None,
+                "error": rec.get("error", ""),
+            })
+        if ts:
+            prev_ts = ts
+    return out
 
 
 def mean(values):
@@ -222,6 +258,8 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "relationship_llm_calls": gs.get("inferrer_llm_calls", 0),
         "translation_llm_calls": len(records),
         "memory_llm_calls": len(memories),
+        # Segments whose memory JSON was invalid at least once and succeeded on a retry.
+        "memory_segments_retried": sum(1 for m in memories.values() if m.get("parse_failures")),
         "translation_tokens_in": sum(r.get("tokens_in", 0) for r in records.values()),
         "translation_tokens_out": sum(r.get("tokens_out", 0) for r in records.values()),
         "memory_tokens_in": sum(m.get("tokens_in", 0) for m in memories.values()),
@@ -242,7 +280,7 @@ DOC_COLUMNS = [
     "n_initial_blocks", "n_segments", "n_dag_nodes", "n_edges", "n_sequential_edges", "n_non_sequential_edges",
     "avg_direct_parents_per_segment", "block_identification_s", "graph_construction_s", "translation_s",
     "translation_llm_latency_s", "document_processing_s", "timing_partial", "relationship_llm_calls",
-    "translation_llm_calls", "memory_llm_calls", "translation_tokens_in", "translation_tokens_out",
+    "translation_llm_calls", "memory_llm_calls", "memory_segments_retried", "translation_tokens_in", "translation_tokens_out",
     "memory_tokens_in", "memory_tokens_out", "context_tokens_total_est", "context_tokens_avg_per_segment_est",
     "n_flagged_segments", "validation_passed",
 ]
@@ -283,12 +321,12 @@ def main() -> None:
     scored = [r for r in rows if r["reference"] is not None]
     corpus = (score_corpus([r["translation"] for r in scored], [r["reference"] for r in scored],
                            settings.evaluation) if scored else None)
-    failed_docs = []
-    log = args.run / "log.jsonl"
-    if log.exists():
-        done = {r["doc_id"] for r in rows}
-        failed_docs = sorted({json.loads(x)["doc_id"] for x in log.read_text(encoding="utf-8").splitlines()
-                              if json.loads(x).get("event") == "document_failed"} - done)
+    failures = failure_events(args.run)
+    done = {r["doc_id"] for r in rows}
+    failed_docs = sorted(set(failures) - done)         # still failed at the end
+    recovered = sorted(set(failures) & done)           # failed once, translated on a later attempt
+    fail_rows = [{**f, "recovered": f["doc_id"] in done} for doc in sorted(failures) for f in failures[doc]]
+    n_attempted = len(rows) + len(failed_docs)
     results = load(args.run / "results.json") if (args.run / "results.json").exists() else {}
     calls = results.get("calls") or {}
     hardware = load(args.hardware) if args.hardware and args.hardware.exists() else {}
@@ -308,6 +346,13 @@ def main() -> None:
         "n_documents_translated": n_docs,
         "n_documents_failed": len(failed_docs),
         "failed_doc_ids": ", ".join(failed_docs),
+        "n_documents_attempted": n_attempted,
+        "document_failure_rate": round(len(failed_docs) / n_attempted, 4) if n_attempted else None,
+        "n_failed_attempts_total": len(fail_rows),
+        "n_documents_recovered_on_retry": len(recovered),
+        "recovered_doc_ids": ", ".join(recovered),
+        "failures_by_error_type": json.dumps(Counter(f["error_type"] for f in fail_rows), sort_keys=True),
+        "failed_attempts_time_lost_s": round(sum(f["time_lost_s"] or 0 for f in fail_rows), 1),
         "n_documents_scored": len(scored),
         "n_documents_validation_passed": sum(r["validation_passed"] for r in rows),
         "corpus_bleu": corpus.bleu if corpus else None,
@@ -334,6 +379,9 @@ def main() -> None:
         "relationship_llm_calls_total": total("relationship_llm_calls"),
         "translation_llm_calls_total": total("translation_llm_calls"),
         "memory_llm_calls_total": total("memory_llm_calls"),
+        "memory_segments_retried_total": total("memory_segments_retried"),
+        "memory_retry_rate": (round(total("memory_segments_retried") / total("memory_llm_calls"), 4)
+                              if total("memory_llm_calls") else None),
         "provider_calls_by_purpose": json.dumps(calls.get("by_purpose", {}), ensure_ascii=False),
         "translation_tokens_in_total": total("translation_tokens_in"),
         "translation_tokens_out_total": total("translation_tokens_out"),
@@ -350,7 +398,7 @@ def main() -> None:
             overall["document_processing_s_total"] + (overall.get("notebook_model_load_s") or 0)
             + overall["evaluation_s"], 3)
 
-    summary = {"overall": overall, "hardware": hardware,
+    summary = {"overall": overall, "hardware": hardware, "failures": fail_rows,
                "validation_failures": [r for r in val_rows if not r[2]]}
     dump(args.run / "summary.json", summary)
 
@@ -368,6 +416,11 @@ def main() -> None:
     ws.append(SEG_COLUMNS)
     for r in seg_rows:
         ws.append([cell(v) for v in r])
+    ws = wb.create_sheet("failures")
+    fail_cols = ["doc_id", "attempt", "ts", "error_type", "failed_seg_id", "time_lost_s", "recovered", "error"]
+    ws.append(fail_cols)
+    for f in fail_rows:
+        ws.append([cell(f[k]) for k in fail_cols])
     ws = wb.create_sheet("validation")
     ws.append(["doc_id", "check", "passed", "detail"])
     for r in val_rows:
@@ -380,7 +433,8 @@ def main() -> None:
     wb.save(args.out)
 
     n_fail = sum(1 for r in val_rows if not r[2])
-    print(f"{exp_id}: {n_docs} documents ({len(failed_docs)} failed), corpus BLEU "
+    print(f"{exp_id}: {n_docs} documents ({len(failed_docs)} failed of {n_attempted}, "
+          f"{len(recovered)} recovered on retry), corpus BLEU "
           f"{overall['corpus_bleu']}, chrF++ {overall['corpus_chrf++']}")
     print(f"Validation: {len(val_rows) - n_fail}/{len(val_rows)} checks passed")
     for r in val_rows:
