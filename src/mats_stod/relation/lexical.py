@@ -109,6 +109,17 @@ class SimilarityResult:
     raw_violation: float       # how far raw scores left [0, 1] before clipping
     vectorization_s: float
     similarity_s: float
+    nnz: int = 0               # non-zero entries of the sparse TF-IDF matrix (rows x vocabulary)
+
+
+def tfidf_feature_stats(n_rows: int, n_cols: int, nnz: int) -> dict[str, Any]:
+    """Shape, non-zero count and sparsity of one document's TF-IDF matrix (analysis only).
+
+    sparsity = 1 - nnz / (rows x columns); None for an empty matrix (no rows or an
+    empty vocabulary). This is the sparsity of the feature matrix, not of the DAG."""
+    total = n_rows * n_cols
+    return {"tfidf_matrix_shape": [n_rows, n_cols], "tfidf_vector_dim": n_cols,
+            "tfidf_nnz": nnz, "tfidf_sparsity": round(1.0 - nnz / total, 6) if total else None}
 
 
 def tfidf_similarity(texts: list[str], analyzer: str,
@@ -128,10 +139,10 @@ def tfidf_similarity(texts: list[str], analyzer: str,
         t1 = time.perf_counter()
         return SimilarityResult(np.zeros((n, n)), 0, 0.0, t1 - t0, 0.0)
     t1 = time.perf_counter()
-    s = (x @ x.T).toarray()
+    s = (x @ x.T).toarray()  # n x n only; the n x vocabulary matrix x stays sparse
     violation = float(max(0.0, -s.min(), s.max() - 1.0))
     s = np.clip(s, 0.0, 1.0)
-    return SimilarityResult(s, x.shape[1], violation, t1 - t0, time.perf_counter() - t1)
+    return SimilarityResult(s, x.shape[1], violation, t1 - t0, time.perf_counter() - t1, int(x.nnz))
 
 
 # ---- DAG (L1-L4) ----------------------------------------------------------------------
@@ -195,6 +206,8 @@ class LexicalEdgeInferrer(EdgeInferrer):
             "lexical_threshold": self.threshold,
             "threshold_rule": "similarity > threshold",
             "vocabulary_size": sim.vocabulary_size,
+            # TF-IDF feature statistics (analysis only; do not affect edges or prompts).
+            **tfidf_feature_stats(n, sim.vocabulary_size, sim.nnz),
             "empty_vocabulary": bool(n and sim.vocabulary_size == 0),
             "n_zero_vectors": int(sum(1 for i in range(n) if sim.matrix[i, i] == 0.0)),
             "raw_similarity_violation": sim.raw_violation,

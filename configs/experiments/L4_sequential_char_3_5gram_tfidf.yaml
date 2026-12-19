@@ -1,0 +1,36 @@
+# Experiment L4: sequential + character (3-5)-gram TF-IDF DAG (lexical series L0-L4).
+# Identical to L3 except the n-gram range: same blocks (connected_blocks: one blank-line
+# block = one segment = one DAG node), same Gemma 4 12B settings, same translate/v1 and
+# memory/v2_si_ta prompts, same direct-parent memory context, same threshold (0.15).
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the char_wb (3,5)
+# TF-IDF cosine similarity of the two blocks is > 0.15. ONE TfidfVectorizer with
+# ngram_range (3,5): 3-, 4- and 5-grams in one vocabulary, one vector per block (fitted
+# per document, P0 implementation L4_char_3_5: mats_stod.relation.lexical). No per-length
+# vectorizers, weights or thresholds; one edge per pair; no top-K, no cap.
+# Documents: all 390 (--portion all); the P0 split file is kept so the held-out test
+# results can be computed later (report --split ... --portion test) and for the dev check.
+run_name: L4_sequential_char_3_5gram_tfidf
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_L4_sequential_char_3_5gram_tfidf.sqlite
+relation:
+  method: lexical_tfidf
+  lexical_analyzer: char_wb
+  lexical_ngram_range: [3, 5]
+  lexical_threshold: 0.15
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_si_ta
+  request_token_limit: 16000

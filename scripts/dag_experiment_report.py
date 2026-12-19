@@ -47,7 +47,7 @@ from mats_stod.config import Settings
 from mats_stod.evaluation.metrics import score_corpus, score_document
 from mats_stod.io.text import estimate_tokens
 from mats_stod.parsing.plaintext import PlainTextParser
-from mats_stod.relation.lexical import METHODS, tfidf_similarity
+from mats_stod.relation.lexical import METHODS, make_vectorizer, tfidf_feature_stats, tfidf_similarity
 
 EXCEL_CELL_LIMIT = 32000
 SEQUENTIAL = "sequential"
@@ -328,6 +328,34 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
             c.add("every edge stores its lexical score (also sequential-only edges)",
                   all(abs(e.get("scores", {}).get(LEXICAL, -1) - sm[order[e["src"]]][order[e["dst"]]]) <= 1e-6
                       for e in edges))
+        if "inferrer_tfidf_nnz" in gs:  # runs that record TF-IDF feature statistics (L4 onwards)
+            texts = [s_["text"] for s_ in segments]
+            try:
+                x = make_vectorizer(analyzer, tuple(ngram)).fit_transform(texts) if texts else None
+            except ValueError:  # empty vocabulary
+                x = None
+            rows_, cols_, nnz_ = (x.shape[0], x.shape[1], int(x.nnz)) if x is not None else (n, 0, 0)
+            want = tfidf_feature_stats(rows_, cols_, nnz_)
+            c.add("TF-IDF feature statistics (shape, dimension, non-zeros, sparsity) = recomputed sparse matrix",
+                  all(gs.get(f"inferrer_{k}") == v for k, v in want.items())
+                  and gs.get("inferrer_vocabulary_size") == cols_,
+                  f"saved {gs.get('inferrer_tfidf_matrix_shape')} nnz={gs.get('inferrer_tfidf_nnz')}, "
+                  f"recomputed {want['tfidf_matrix_shape']} nnz={nnz_}")
+            if analyzer == "char_wb" and ngram[0] < ngram[1] and x is not None:
+                # One vectorizer, one feature space: its vocabulary is exactly the union of the
+                # single-length vocabularies. (Not their sum: char_wb emits a padded word shorter
+                # than n whole, e.g. " කර " is both a 4-gram and a "5-gram".)
+                per_len = {}
+                for k in range(ngram[0], ngram[1] + 1):
+                    try:
+                        per_len[k] = set(make_vectorizer("char_wb", (k, k)).fit(texts).vocabulary_)
+                    except ValueError:
+                        per_len[k] = set()
+                combined = set(make_vectorizer(analyzer, tuple(ngram)).fit(texts).vocabulary_)
+                c.add(f"one combined feature space: {ngram[0]}..{ngram[1]}-grams in one vocabulary "
+                      "(= union of the single-length vocabularies)",
+                      combined == set().union(*per_len.values()) and len(combined) == cols_,
+                      ", ".join(f"{k}-grams={len(v)}" for k, v in per_len.items()) + f", combined={cols_}")
     if expect == "sequential_only":
         c.add("N-1 sequential edges", len(seq_edges) == max(n - 1, 0) == len(edges),
               f"sequential={len(seq_edges)} edges={len(edges)} N={n}")
@@ -415,6 +443,13 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "context_tokens_avg_per_segment_est": round(sum(ctx_tokens) / n, 2) if n else 0.0,
         "n_flagged_segments": sum(1 for r in records.values() if r.get("flags")),
         "validation_passed": c.passed,
+        # TF-IDF feature statistics (lexical runs from L4 onwards; None for earlier runs).
+        "tfidf_vocabulary_size": gs.get("inferrer_vocabulary_size"),
+        "tfidf_vector_dim": gs.get("inferrer_tfidf_vector_dim"),
+        "tfidf_matrix_shape": ("x".join(map(str, gs["inferrer_tfidf_matrix_shape"]))
+                               if gs.get("inferrer_tfidf_matrix_shape") else None),
+        "tfidf_nnz": gs.get("inferrer_tfidf_nnz"),
+        "tfidf_matrix_sparsity": gs.get("inferrer_tfidf_sparsity"),
     }
     dump(d / "evaluation.json", {k: v for k, v in row.items() if k not in ("source", "translation", "reference")})
     reusable = {"doc_id": doc_id, "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
@@ -437,6 +472,7 @@ DOC_COLUMNS = [
     "translation_tokens_in", "translation_tokens_out",
     "memory_tokens_in", "memory_tokens_out", "context_tokens_total_est", "context_tokens_avg_per_segment_est",
     "n_flagged_segments", "validation_passed",
+    "tfidf_vocabulary_size", "tfidf_vector_dim", "tfidf_matrix_shape", "tfidf_nnz", "tfidf_matrix_sparsity",
 ]
 SEG_COLUMNS = ["doc_id", "seg_id", "order", "block_ids", "direct_parent_ids", "context_seg_ids",
                "context_tokens_est", "translation_tokens_in", "translation_tokens_out", "latency_s",
@@ -507,6 +543,9 @@ def main() -> None:
 
     n_docs = len(rows)
     n_segments = total("n_segments")
+    dims = [r["tfidf_vector_dim"] for r in rows if r["tfidf_vector_dim"] is not None]
+    feat_rows = [r for r in rows if r["tfidf_vector_dim"] is not None]
+    tfidf_entries = sum(r["n_segments"] * r["tfidf_vector_dim"] for r in feat_rows)
     overall = {
         "experiment_id": exp_id,
         "direction": settings.langs.direction,
@@ -592,7 +631,19 @@ def main() -> None:
         "context_tokens_total_est": total("context_tokens_total_est"),
         "avg_context_tokens_per_segment_est": round(total("context_tokens_total_est") / n_segments, 2) if n_segments else None,
         "avg_context_tokens_per_document_est": round(total("context_tokens_total_est") / n_docs, 2) if n_docs else None,
-        **{f"notebook_{k}": v for k, v in nb_timing.items()},
+        # TF-IDF feature statistics (feature matrix, not the DAG); None when the run has none.
+        "tfidf_vector_dim_avg": mean(dims) if dims else None,
+        "tfidf_vector_dim_min": min(dims, default=None),
+        "tfidf_vector_dim_max": max(dims, default=None),
+        "tfidf_nnz_total": sum(r["tfidf_nnz"] for r in feat_rows) if feat_rows else None,
+        "docmean_tfidf_matrix_sparsity": (mean([r["tfidf_matrix_sparsity"] for r in feat_rows])
+                                          if feat_rows else None),
+        "pooled_tfidf_matrix_sparsity": (round(1 - sum(r["tfidf_nnz"] for r in feat_rows) / tfidf_entries, 6)
+                                         if tfidf_entries else None),
+        "n_documents_empty_tfidf_vocabulary": (sum(1 for r in feat_rows if r["tfidf_vector_dim"] == 0)
+                                               if feat_rows else None),
+        # per-session lists (resumed runs) are written as JSON text
+        **{f"notebook_{k}": json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in nb_timing.items()},
     }
     overall["evaluation_s"] = round(time.perf_counter() - t_eval, 3)
     if "notebook_model_load_s" in overall:
