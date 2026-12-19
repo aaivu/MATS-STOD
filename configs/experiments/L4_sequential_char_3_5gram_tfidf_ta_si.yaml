@@ -1,0 +1,38 @@
+# Experiment L4 (ta -> si): sequential + character (3-5)-gram TF-IDF DAG, Tamil source, Sinhala target.
+# Identical to L4_sequential_char_3_5gram_tfidf.yaml (si -> ta) except the direction, the
+# memory prompt (memory/v2_ta_si), run_name and cache path. Same blocks (connected_blocks:
+# one blank-line block = one segment = one DAG node), same Gemma 4 12B settings, translate/v1.
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the char_wb (3,5)
+# TF-IDF cosine similarity of the two Tamil source blocks is > 0.15. ONE TfidfVectorizer
+# (3-, 4- and 5-grams in one vocabulary), fitted per document, P0 implementation
+# L4_char_3_5 (mats_stod.relation.lexical, NFC on features only). One edge per pair;
+# no top-K, no parent cap.
+# Documents: all 390 (--portion all); the split file selects the 3 dev docs for the check.
+run_name: L4_sequential_char_3_5gram_tfidf_ta_si
+langs:
+  source: ta
+  target: si
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_L4_sequential_char_3_5gram_tfidf_ta_si.sqlite
+relation:
+  method: lexical_tfidf
+  lexical_analyzer: char_wb
+  lexical_ngram_range: [3, 5]
+  lexical_threshold: 0.15
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_ta_si
+  request_token_limit: 16000
