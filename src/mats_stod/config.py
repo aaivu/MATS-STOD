@@ -301,7 +301,7 @@ class RelationSettings(BaseModel):
     the BGE cross-encoder reranker, or zero-shot NLI."""
 
     method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba", "sequential",
-                    "lexical_tfidf"] = "llm"
+                    "lexical_tfidf", "semantic_labse"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
     #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).
@@ -334,6 +334,16 @@ class RelationSettings(BaseModel):
     lexical_ngram_range: tuple[int, int] = (1, 1)
     #: Lexical edge i -> j (i < j) when cosine similarity > this value (strictly).
     lexical_threshold: float = Field(default=0.10, ge=0.0, le=1.0)
+    #: Semantic (S1, semantic_labse): edge i -> j (i < j) when cosine > this value (strictly).
+    semantic_threshold: float = Field(default=0.60, ge=-1.0, le=1.0)
+    #: Semantic: hub commit of model_name; None = resolve the current one at load and record it.
+    semantic_model_revision: str | None = None
+    #: Semantic: None = the loaded model's own effective max_seq_length (its truncation).
+    semantic_max_seq_length: int | None = Field(default=None, gt=8)
+    #: Semantic: inference precision of the bi-encoder weights.
+    semantic_precision: Literal["float32", "float16"] = "float32"
+    #: Semantic: SQLite embedding cache (None = in-memory only).
+    semantic_cache_path: str | None = None
     #: DCBA: attention aggregation layers (only one is implemented).
     dcba_layers: int = Field(default=1, ge=1, le=1)
     #: DCBA: a block may not attend to itself.

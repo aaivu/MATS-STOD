@@ -61,7 +61,7 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
             f"{settings.translation.condition} requires max_parents: 0, max_pair_distance: null, "
             "transitive_reduction: false. Choose dag_raw_context for graph ablations."
         )
-    if (settings.relation.method in ("sequential", "lexical_tfidf")
+    if (settings.relation.method in ("sequential", "lexical_tfidf", "semantic_labse")
             and not settings.translation.keeps_blank_line_blocks):
         raise ValueError(f"relation.method: {settings.relation.method} needs translation."
                          "condition: connected_blocks (one structural block = one segment)")
@@ -89,6 +89,9 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
     elif settings.relation.method == "lexical_tfidf":
         from ..relation.lexical import LexicalEdgeInferrer
         inferrer = LexicalEdgeInferrer(settings)
+    elif settings.relation.method == "semantic_labse":
+        from ..relation.semantic import SemanticEdgeInferrer
+        inferrer = SemanticEdgeInferrer(settings)
     elif settings.relation.method == "labse":
         from ..relation.labse import LabseEdgeInferrer
         inferrer = LabseEdgeInferrer(settings)

@@ -1,0 +1,42 @@
+# Experiment S1: sequential + LaBSE semantic DAG (semantic series S1-S3).
+# Identical to L4 except the additional relationship: same blocks (connected_blocks:
+# one blank-line block = one segment = one DAG node), same Gemma 4 12B settings, same
+# translate/v1 and memory/v2_si_ta prompts, same direct-parent memory context.
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the cosine similarity
+# of the two blocks' LaBSE embeddings is > 0.60 (fixed; no S0 threshold analysis).
+# Each block is encoded once from its original text (sentence-transformers/LaBSE, its own
+# tokenizer, pooling, projection and L2 normalisation; its own max_seq_length/truncation).
+# One edge per pair; no top-K, no parent cap. Not the earlier merged-segmentation LaBSE run.
+# Documents: all 390 (--portion all); the P0 split file is kept so the held-out test
+# results can be computed later (report --split ... --portion test) and for the dev check.
+run_name: S1_sequential_labse_cosine
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_S1_sequential_labse_cosine.sqlite
+relation:
+  method: semantic_labse
+  model_name: sentence-transformers/LaBSE
+  semantic_model_revision: 836121a0533e5664b21c7aacc5d22951f2b8b25b   # hub commit, pinned
+  embedding_dim: 768
+  normalize_embeddings: true
+  semantic_threshold: 0.60
+  semantic_precision: float32
+  semantic_cache_path: .cache/embeddings_S1_sequential_labse_cosine.sqlite
+  batch_size: 32
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_si_ta
+  request_token_limit: 16000

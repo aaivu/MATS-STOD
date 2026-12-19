@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4).
+"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1).
 
   uv run python scripts/dag_experiment_report.py --run runs/L0_sequential_only-si-ta \
       --out outputs/L0_sequential_only/L0_sequential_only_si_ta.xlsx --expect sequential_only \
@@ -12,7 +12,10 @@ run stopped by the time guard), then:
   (same EvaluationSettings from the run's config_used.yaml: BLEU tokenize none,
   chrF++ word order 2), one document = one segment, plus corpus scores;
 * validates the graph and the context for each document (generic checks always;
-  `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges);
+  `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges;
+  `--expect lexical` the L1-L4 checks; `--expect semantic` the S1 checks);
+* for semantic runs, exports each document's embeddings (embeddings.npz: ids, embeddings)
+  from the run's embedding cache and checks the saved similarity matrix against them;
 * writes, per document, adjacency.json and evaluation.json next to the run artefacts,
   and for the run segments_reusable.jsonl (the exact segments, for L1-L4),
   summary.json and the Excel workbook (documents, overall, segments, validation,
@@ -39,6 +42,7 @@ from datetime import datetime
 from pathlib import Path
 
 import networkx as nx
+import numpy as np
 import yaml
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -48,10 +52,16 @@ from mats_stod.evaluation.metrics import score_corpus, score_document
 from mats_stod.io.text import estimate_tokens
 from mats_stod.parsing.plaintext import PlainTextParser
 from mats_stod.relation.lexical import METHODS, make_vectorizer, tfidf_feature_stats, tfidf_similarity
+from mats_stod.relation.semantic import (
+    EmbeddingCache,
+    nonsequential_pair_scores,
+    similarity_summary,
+)
 
 EXCEL_CELL_LIMIT = 32000
 SEQUENTIAL = "sequential"
 LEXICAL = "lexical"
+SEMANTIC = "semantic"
 LEAK_MIN_CHARS = 40  # reference paragraphs shorter than this are too generic to test
 SESSION_GAP_S = 7200  # longer than any single document attempt: a gap this long is a new session
 
@@ -196,7 +206,8 @@ class Checks:
 
 def analyse_document(d: Path, settings: Settings, expect: str | None, event: dict | None,
                      trace: dict | None = None, expect_threshold: float | None = None,
-                     expect_analyzer: str | None = None, expect_ngram: list[int] | None = None):
+                     expect_analyzer: str | None = None, expect_ngram: list[int] | None = None,
+                     expect_model: str | None = None):
     doc_id = d.name
     ev = load(d / "evaluation_input.json")
     source, reference = ev["source"], ev.get("reference")
@@ -230,18 +241,39 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                    "scores": e.get("scores", {}), "confidence": e.get("confidence")} for e in edges],
     })
     sims = gs.get("inferrer_similarity_matrix")
-    if sims is not None:
+    semantic_run = settings.relation.method == "semantic_labse"
+    if sims is not None and semantic_run:
+        dump(d / "similarity.json", {
+            "doc_id": doc_id, "ids": gs.get("inferrer_similarity_ids"), "measure": "cosine",
+            "model": gs.get("inferrer_semantic_model"), "revision": gs.get("inferrer_semantic_model_revision"),
+            "threshold": gs.get("inferrer_semantic_threshold"), "matrix": sims,
+        })
+    elif sims is not None:
         dump(d / "similarity.json", {
             "doc_id": doc_id, "ids": gs.get("inferrer_similarity_ids"),
             "analyzer": gs.get("inferrer_lexical_analyzer"), "ngram_range": gs.get("inferrer_lexical_ngram_range"),
             "threshold": gs.get("inferrer_lexical_threshold"), "matrix": sims,
         })
+    # Semantic runs: export the embeddings (N x dim, rows in segment order) from the cache.
+    embeddings = None
+    if semantic_run and gs.get("inferrer_embedding_cache_keys") is not None and settings.relation.semantic_cache_path:
+        cache_file = Path(settings.relation.semantic_cache_path)
+        keys = gs["inferrer_embedding_cache_keys"]
+        if cache_file.exists():
+            found = EmbeddingCache(cache_file).get_many(keys)
+            if all(k in found for k in keys) and keys:
+                embeddings = np.stack([found[k] for k in keys])
+                np.savez_compressed(d / "embeddings.npz", ids=np.array(gs.get("inferrer_similarity_ids")),
+                                    embeddings=embeddings, cache_keys=np.array(keys),
+                                    model=np.array(gs.get("inferrer_semantic_model") or ""),
+                                    revision=np.array(gs.get("inferrer_semantic_model_revision") or ""))
 
     seq_edges = [e for e in edges if SEQUENTIAL in e.get("relations", {})]
     non_seq = [e for e in edges if SEQUENTIAL not in e.get("relations", {})]
     # P0 definitions: "additional" = non-consecutive edges (j - i >= 2).
     additional = [e for e in edges if order[e["dst"]] - order[e["src"]] >= 2]
     lexical_labelled = [e for e in edges if LEXICAL in e.get("relations", {})]
+    semantic_labelled = [e for e in edges if SEMANTIC in e.get("relations", {})]
     eligible = (n - 1) * (n - 2) // 2 if n >= 2 else 0
     n_parents = [len(parents[sid]) for sid in ids]
     with_extra = {e["dst"] for e in additional}
@@ -356,6 +388,65 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                       "(= union of the single-length vocabularies)",
                       combined == set().union(*per_len.values()) and len(combined) == cols_,
                       ", ".join(f"{k}-grams={len(v)}" for k, v in per_len.items()) + f", combined={cols_}")
+    if expect == "semantic":
+        thr = settings.relation.semantic_threshold
+        model = settings.relation.model_name
+        c.add(f"semantic threshold = configured {thr}" + (f" (expected {expect_threshold})" if expect_threshold is not None else ""),
+              gs.get("inferrer_semantic_threshold") == thr and (expect_threshold is None or abs(thr - expect_threshold) < 1e-12),
+              f"graph stats {gs.get('inferrer_semantic_threshold')}")
+        c.add(f"semantic model = configured {model}" + (f" (expected {expect_model})" if expect_model else ""),
+              gs.get("inferrer_semantic_model") == model and (expect_model is None or model == expect_model),
+              f"graph stats {gs.get('inferrer_semantic_model')}@{gs.get('inferrer_semantic_model_revision')}")
+        dim = settings.relation.embedding_dim
+        c.add(f"one embedding per block, matrix shape (N, {dim})",
+              gs.get("inferrer_embedding_matrix_shape") == [n, dim] and gs.get("inferrer_n_embeddings") == n
+              and gs.get("inferrer_embedding_dim") == dim,
+              f"shape {gs.get('inferrer_embedding_matrix_shape')}, N={n}")
+        c.add("embeddings L2-normalised (|v| = 1)",
+              n == 0 or (abs((gs.get("inferrer_embedding_norm_min") or 0) - 1) <= 1e-3
+                         and abs((gs.get("inferrer_embedding_norm_max") or 0) - 1) <= 1e-3),
+              f"norms {gs.get('inferrer_embedding_norm_min')}..{gs.get('inferrer_embedding_norm_max')}")
+        tok = gs.get("inferrer_block_token_counts") or []
+        msl = gs.get("inferrer_max_seq_length")
+        c.add("truncation statistics consistent (blocks over max_seq_length = truncated blocks)",
+              len(tok) == n and msl is not None
+              and gs.get("inferrer_n_truncated_blocks") == sum(1 for t in tok if t > msl)
+              == gs.get("inferrer_n_blocks_over_max_seq_length"),
+              f"max_seq_length={msl}, max tokens={max(tok, default=0)}, truncated={gs.get('inferrer_n_truncated_blocks')}")
+        sm = sims if sims is not None else []
+        ok_matrix = (sims is not None and gs.get("inferrer_similarity_ids") == ids and len(sm) == n
+                     and all(len(row) == n for row in sm))
+        c.add("similarity matrix saved for every segment pair", ok_matrix)
+        c.add("embeddings exported (embeddings.npz, rows = segment order)",
+              n == 0 or (embeddings is not None and embeddings.shape == (n, dim)),
+              f"cache {settings.relation.semantic_cache_path}")
+        if ok_matrix:
+            c.add("similarity matrix symmetric, scores in [-1, 1]",
+                  all(abs(sm[i][j] - sm[j][i]) <= 1e-6 and -1 - 1e-6 <= sm[i][j] <= 1 + 1e-6
+                      for i in range(n) for j in range(n)))
+            if embeddings is not None:
+                e64 = embeddings.astype(np.float64)
+                again = e64 @ e64.T
+                c.add("similarity matrix = cosine of the saved embeddings (dot product of L2-normalised rows)",
+                      all(abs(sm[i][j] - float(again[i, j])) <= 1e-5 for i in range(n) for j in range(n)))
+            by_pair = {(order[e["src"]], order[e["dst"]]): e for e in edges}
+            c.add("all sequential edges retained (Si -> Si+1, score 1.0)",
+                  all((k, k + 1) in by_pair and by_pair[(k, k + 1)].get("relations", {}).get(SEQUENTIAL) == 1.0
+                      for k in range(n - 1)))
+            c.add(f"every non-consecutive edge is semantic with cosine > {thr}",
+                  all(SEMANTIC in e.get("relations", {}) and e["relations"][SEMANTIC] > thr for e in additional))
+            c.add(f"every semantic label has cosine > {thr} and equals the matrix",
+                  all(e["relations"][SEMANTIC] > thr
+                      and abs(e["relations"][SEMANTIC] - sm[order[e["src"]]][order[e["dst"]]]) <= 1e-6
+                      for e in semantic_labelled))
+            missing = [(i, j) for i in range(n) for j in range(i + 1, n) if sm[i][j] > thr
+                       and SEMANTIC not in by_pair.get((i, j), {}).get("relations", {})]
+            c.add(f"every pair with cosine > {thr} has a semantic edge", not missing, str(missing[:5]))
+            c.add("every edge stores its semantic score (also sequential-only edges)",
+                  all(abs(e.get("scores", {}).get(SEMANTIC, -9) - sm[order[e["src"]]][order[e["dst"]]]) <= 1e-6
+                      for e in edges))
+            c.add("no lexical or other relationship labels",
+                  all(set(e.get("relations", {})) <= {SEQUENTIAL, SEMANTIC} for e in edges))
     if expect == "sequential_only":
         c.add("N-1 sequential edges", len(seq_edges) == max(n - 1, 0) == len(edges),
               f"sequential={len(seq_edges)} edges={len(edges)} N={n}")
@@ -450,8 +541,31 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                                if gs.get("inferrer_tfidf_matrix_shape") else None),
         "tfidf_nnz": gs.get("inferrer_tfidf_nnz"),
         "tfidf_matrix_sparsity": gs.get("inferrer_tfidf_sparsity"),
+        # Semantic (S1) statistics; None for other runs.
+        "n_semantic_labelled_edges": len(semantic_labelled),
+        "semantic_model_load_s": gs.get("inferrer_semantic_model_load_s"),
+        "embedding_s": gs.get("inferrer_embedding_s"),
+        "graph_construction_excl_model_load_s": (round(graph_s - (gs.get("inferrer_semantic_model_load_s") or 0), 6)
+                                                 if graph_s is not None and semantic_run else None),
+        "n_embeddings": gs.get("inferrer_n_embeddings"),
+        "embedding_matrix_shape": ("x".join(map(str, gs["inferrer_embedding_matrix_shape"]))
+                                   if gs.get("inferrer_embedding_matrix_shape") else None),
+        "n_blocks_encoded": gs.get("inferrer_n_blocks_encoded"),
+        "n_embedding_cache_hits": gs.get("inferrer_n_embedding_cache_hits"),
+        "n_embedding_batches": gs.get("inferrer_n_embedding_batches"),
+        "max_seq_length": gs.get("inferrer_max_seq_length"),
+        "max_block_tokens": gs.get("inferrer_max_block_tokens"),
+        "n_truncated_blocks": gs.get("inferrer_n_truncated_blocks"),
+        "pct_truncated_blocks": gs.get("inferrer_pct_truncated_blocks"),
+        "truncated_seg_ids": ", ".join(gs.get("inferrer_truncated_seg_ids") or []) if semantic_run else None,
+        **{f"nonseq_sim_{k}": v for k, v in (gs.get("inferrer_nonseq_similarity") or {}).items()},
+        "_nonseq_scores": nonsequential_pair_scores(np.array(sims)) if semantic_run and sims else [],
+        "_token_counts": gs.get("inferrer_block_token_counts") or [],
+        "_revision": gs.get("inferrer_semantic_model_revision"),
+        "_device": gs.get("inferrer_embedding_device"),
     }
-    dump(d / "evaluation.json", {k: v for k, v in row.items() if k not in ("source", "translation", "reference")})
+    dump(d / "evaluation.json", {k: v for k, v in row.items()
+                                 if k not in ("source", "translation", "reference") and not k.startswith("_")})
     reusable = {"doc_id": doc_id, "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
                 "segmenter": gs.get("segmenter"), "input_unit": gs.get("input_unit"), "segments": segments}
     return row, seg_rows, c.rows, reusable
@@ -474,9 +588,72 @@ DOC_COLUMNS = [
     "n_flagged_segments", "validation_passed",
     "tfidf_vocabulary_size", "tfidf_vector_dim", "tfidf_matrix_shape", "tfidf_nnz", "tfidf_matrix_sparsity",
 ]
+SIM_STATS = ["n_pairs", "min", "max", "mean", "median", "std", "p25", "p75", "p90", "p95",
+             "n_above_threshold", "pct_above_threshold"]
+LEXICAL_ONLY = {"n_lexical_labelled_edges", "tfidf_vectorization_s", "tfidf_vocabulary_size", "tfidf_vector_dim",
+                "tfidf_matrix_shape", "tfidf_nnz", "tfidf_matrix_sparsity"}
+
+
+def doc_columns(method: str) -> list[str]:
+    """L0-L4 keep DOC_COLUMNS exactly; S1 replaces the lexical columns with semantic ones."""
+    if method != "semantic_labse":
+        return DOC_COLUMNS
+    cols = []
+    for c_ in DOC_COLUMNS:
+        if c_ in LEXICAL_ONLY:
+            continue
+        cols.append(c_)
+        if c_ == "n_eligible_nonsequential_pairs":
+            cols.append("n_semantic_labelled_edges")
+        if c_ == "block_identification_s":
+            cols += ["semantic_model_load_s", "embedding_s"]
+        if c_ == "graph_construction_s":
+            cols.append("graph_construction_excl_model_load_s")
+    return cols + ["n_embeddings", "embedding_matrix_shape", "n_blocks_encoded", "n_embedding_cache_hits",
+                   "n_embedding_batches", "max_seq_length", "max_block_tokens", "n_truncated_blocks",
+                   "pct_truncated_blocks", "truncated_seg_ids"] + [f"nonseq_sim_{k}" for k in SIM_STATS]
+
+
 SEG_COLUMNS = ["doc_id", "seg_id", "order", "block_ids", "direct_parent_ids", "context_seg_ids",
                "context_tokens_est", "translation_tokens_in", "translation_tokens_out", "latency_s",
                "flags", "source_text", "translation", "context_text"]
+
+
+def semantic_overall(rows: list[dict], settings: Settings) -> dict:
+    """S1 overall: model, embedding, truncation and pooled similarity statistics."""
+    rs = settings.relation
+    tokens = [t for r in rows for t in r["_token_counts"]]
+    n_trunc = sum(r["n_truncated_blocks"] or 0 for r in rows)
+    pooled = similarity_summary([x for r in rows for x in r["_nonseq_scores"]], rs.semantic_threshold)
+    return {
+        "semantic_model": rs.model_name,
+        "semantic_model_revision": next((r.get("_revision") for r in rows if r.get("_revision")), None),
+        "semantic_threshold": rs.semantic_threshold,
+        "semantic_threshold_rule": "cosine > threshold (fixed; no S0 threshold analysis)",
+        "embedding_dim": rs.embedding_dim,
+        "embedding_normalization": "l2" if rs.normalize_embeddings else "none",
+        "embedding_precision": rs.semantic_precision,
+        "embedding_batch_size": rs.batch_size,
+        "embedding_device": next((r.get("_device") for r in rows if r.get("_device")), None),
+        "max_seq_length": next((r["max_seq_length"] for r in rows if r["max_seq_length"]), None),
+        "n_semantic_labelled_edges_total": sum(r["n_semantic_labelled_edges"] for r in rows),
+        "n_embeddings_total": sum(r["n_embeddings"] or 0 for r in rows),
+        "n_blocks_encoded_total": sum(r["n_blocks_encoded"] or 0 for r in rows),
+        "n_embedding_cache_hits_total": sum(r["n_embedding_cache_hits"] or 0 for r in rows),
+        "n_embedding_batches_total": sum(r["n_embedding_batches"] or 0 for r in rows),
+        "semantic_model_load_s_total": round(sum(r["semantic_model_load_s"] or 0 for r in rows), 3),
+        "embedding_s_total": round(sum(r["embedding_s"] or 0 for r in rows), 3),
+        "graph_construction_excl_model_load_s_total": round(
+            sum(r["graph_construction_excl_model_load_s"] or 0 for r in rows), 3),
+        "block_tokens_max": max(tokens, default=None),
+        "block_tokens_mean": round(statistics.mean(tokens), 2) if tokens else None,
+        "n_blocks_truncated_total": n_trunc,
+        "pct_blocks_truncated": round(100 * n_trunc / len(tokens), 4) if tokens else None,
+        "n_documents_with_truncated_blocks": sum(1 for r in rows if r["n_truncated_blocks"]),
+        **{f"pooled_nonseq_sim_{k}": v for k, v in pooled.items()},
+        **{f"docmean_nonseq_sim_{k}": mean([r.get(f"nonseq_sim_{k}") for r in rows])
+           for k in ("mean", "median", "max", "pct_above_threshold")},
+    }
 
 
 def main() -> None:
@@ -484,13 +661,15 @@ def main() -> None:
     ap.add_argument("--run", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--experiment-id", default=None)
-    ap.add_argument("--expect", choices=["sequential_only", "lexical"], default=None)
+    ap.add_argument("--expect", choices=["sequential_only", "lexical", "semantic"], default=None)
     ap.add_argument("--expect-threshold", type=float, default=None,
                     help="with --expect lexical: the lexical threshold the run must have used")
     ap.add_argument("--expect-analyzer", choices=["word", "char_wb"], default=None,
                     help="with --expect lexical: the analyzer the run must have used")
     ap.add_argument("--expect-ngram", type=int, nargs=2, default=None, metavar=("MIN", "MAX"),
                     help="with --expect lexical: the n-gram range the run must have used")
+    ap.add_argument("--expect-model", default=None,
+                    help="with --expect semantic: the embedding model the run must have used")
     ap.add_argument("--split", type=Path, default=None,
                     help="split JSON (e.g. configs/splits/P0_dev_split.json): report only its --portion")
     ap.add_argument("--portion", choices=["dev", "test"], default="test")
@@ -513,7 +692,7 @@ def main() -> None:
     for d in docs:
         row, segs, checks, reuse = analyse_document(d, settings, args.expect, events.get(d.name),
                                                     traces.get(d.name), args.expect_threshold,
-                                                    args.expect_analyzer, args.expect_ngram)
+                                                    args.expect_analyzer, args.expect_ngram, args.expect_model)
         rows.append(row)
         seg_rows += segs
         val_rows += checks
@@ -642,9 +821,14 @@ def main() -> None:
                                          if tfidf_entries else None),
         "n_documents_empty_tfidf_vocabulary": (sum(1 for r in feat_rows if r["tfidf_vector_dim"] == 0)
                                                if feat_rows else None),
+        **(semantic_overall(rows, settings) if settings.relation.method == "semantic_labse" else {}),
         # per-session lists (resumed runs) are written as JSON text
         **{f"notebook_{k}": json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in nb_timing.items()},
     }
+    if settings.relation.method == "semantic_labse":  # lexical-only keys do not apply
+        for k in [k for k in overall if k.startswith(("lexical_", "tfidf_", "docmean_tfidf", "pooled_tfidf"))
+                  or k in ("n_lexical_labelled_edges_total", "n_documents_empty_tfidf_vocabulary")]:
+            del overall[k]
     overall["evaluation_s"] = round(time.perf_counter() - t_eval, 3)
     if "notebook_model_load_s" in overall:
         overall["total_pipeline_s"] = round(
@@ -658,9 +842,10 @@ def main() -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "documents"
-    ws.append(DOC_COLUMNS)
+    ws.append(doc_columns(settings.relation.method))
+    columns = doc_columns(settings.relation.method)
     for r in rows:
-        ws.append([cell(r[k]) for k in DOC_COLUMNS])
+        ws.append([cell(r.get(k)) for k in columns])
     ws = wb.create_sheet("overall")
     ws.append(["metric", "value"])
     for k, v in overall.items():
