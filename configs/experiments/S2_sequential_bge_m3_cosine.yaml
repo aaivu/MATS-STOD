@@ -1,0 +1,45 @@
+# Experiment S2: sequential + BGE-M3 semantic DAG (semantic series S1-S3).
+# Identical to S1 (S1_sequential_labse_cosine.yaml) except the embedding model: same blocks
+# (connected_blocks: one blank-line block = one segment = one DAG node), same Gemma 4 12B
+# settings, same translate/v1 and memory/v2_si_ta prompts, same direct-parent memory context.
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the cosine similarity
+# of the two blocks' BGE-M3 DENSE embeddings is > 0.60 (fixed, as in S1; no S0 analysis).
+# Each block is encoded once from its original text with BAAI/bge-m3 through FlagEmbedding
+# BGEM3FlagModel: return_dense=True, return_sparse=False, return_colbert_vecs=False (no
+# lexical weights, no ColBERT vectors, no hybrid score); its own tokenizer, CLS pooling and
+# L2 normalisation; no instruction or prefix; dynamic padding; native max length (8192
+# tokens, verified at load from the tokenizer and position embeddings).
+# One edge per pair; no top-K, no parent cap. Embedding cache separate from S1.
+# Documents: all 390 (--portion all); the P0 split file is kept so the held-out test
+# results can be computed later (report --split ... --portion test) and for the dev check.
+run_name: S2_sequential_bge_m3_cosine
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_S2_sequential_bge_m3_cosine.sqlite
+relation:
+  method: semantic_bge_m3
+  model_name: BAAI/bge-m3
+  semantic_model_revision: 5617a9f61b028005a4858fdac845db406aefb181   # hub commit, pinned
+  embedding_dim: 1024
+  normalize_embeddings: true
+  semantic_threshold: 0.60
+  semantic_precision: float32
+  semantic_cache_path: .cache/embeddings_S2_sequential_bge_m3_cosine.sqlite
+  batch_size: 32
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_si_ta
+  request_token_limit: 16000

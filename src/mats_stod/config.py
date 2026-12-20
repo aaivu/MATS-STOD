@@ -301,7 +301,7 @@ class RelationSettings(BaseModel):
     the BGE cross-encoder reranker, or zero-shot NLI."""
 
     method: Literal["llm", "labse", "bge_reranker", "nli", "labse_dcba", "sequential",
-                    "lexical_tfidf", "semantic_labse"] = "llm"
+                    "lexical_tfidf", "semantic_labse", "semantic_bge_m3"] = "llm"
     model_name: str = "sentence-transformers/LaBSE"
     embedding_dim: int = 768
     #: Merge threshold (LaBSE: cosine; reranker: sigmoid score; NLI: entailment prob.).
@@ -334,7 +334,8 @@ class RelationSettings(BaseModel):
     lexical_ngram_range: tuple[int, int] = (1, 1)
     #: Lexical edge i -> j (i < j) when cosine similarity > this value (strictly).
     lexical_threshold: float = Field(default=0.10, ge=0.0, le=1.0)
-    #: Semantic (S1, semantic_labse): edge i -> j (i < j) when cosine > this value (strictly).
+    #: Semantic (S1 semantic_labse, S2 semantic_bge_m3): edge i -> j (i < j) when
+    #: cosine > this value (strictly).
     semantic_threshold: float = Field(default=0.60, ge=-1.0, le=1.0)
     #: Semantic: hub commit of model_name; None = resolve the current one at load and record it.
     semantic_model_revision: str | None = None

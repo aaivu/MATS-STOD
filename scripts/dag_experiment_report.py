@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1).
+"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1, S2).
 
   uv run python scripts/dag_experiment_report.py --run runs/L0_sequential_only-si-ta \
       --out outputs/L0_sequential_only/L0_sequential_only_si_ta.xlsx --expect sequential_only \
@@ -13,7 +13,7 @@ run stopped by the time guard), then:
   chrF++ word order 2), one document = one segment, plus corpus scores;
 * validates the graph and the context for each document (generic checks always;
   `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges;
-  `--expect lexical` the L1-L4 checks; `--expect semantic` the S1 checks);
+  `--expect lexical` the L1-L4 checks; `--expect semantic` the S1/S2 checks, plus BGE-M3 dense-only checks for S2);
 * for semantic runs, exports each document's embeddings (embeddings.npz: ids, embeddings)
   from the run's embedding cache and checks the saved similarity matrix against them;
 * writes, per document, adjacency.json and evaluation.json next to the run artefacts,
@@ -53,6 +53,7 @@ from mats_stod.io.text import estimate_tokens
 from mats_stod.parsing.plaintext import PlainTextParser
 from mats_stod.relation.lexical import METHODS, make_vectorizer, tfidf_feature_stats, tfidf_similarity
 from mats_stod.relation.semantic import (
+    SEMANTIC_METHODS,
     EmbeddingCache,
     nonsequential_pair_scores,
     similarity_summary,
@@ -241,7 +242,7 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                    "scores": e.get("scores", {}), "confidence": e.get("confidence")} for e in edges],
     })
     sims = gs.get("inferrer_similarity_matrix")
-    semantic_run = settings.relation.method == "semantic_labse"
+    semantic_run = settings.relation.method in SEMANTIC_METHODS
     if sims is not None and semantic_run:
         dump(d / "similarity.json", {
             "doc_id": doc_id, "ids": gs.get("inferrer_similarity_ids"), "measure": "cosine",
@@ -413,6 +414,23 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
               and gs.get("inferrer_n_truncated_blocks") == sum(1 for t in tok if t > msl)
               == gs.get("inferrer_n_blocks_over_max_seq_length"),
               f"max_seq_length={msl}, max tokens={max(tok, default=0)}, truncated={gs.get('inferrer_n_truncated_blocks')}")
+        if settings.relation.method == "semantic_bge_m3":   # S2 only (S1 checks unchanged)
+            encoded = gs.get("inferrer_n_blocks_encoded") or 0
+            c.add("BGE-M3 dense embeddings only (BGEM3FlagModel; return_sparse=False, return_colbert_vecs=False)",
+                  gs.get("inferrer_embedding_library") == "FlagEmbedding.BGEM3FlagModel"
+                  and gs.get("inferrer_embedding_representation") == "dense"
+                  and gs.get("inferrer_return_dense") is True and gs.get("inferrer_return_sparse") is False
+                  and gs.get("inferrer_return_colbert_vecs") is False
+                  and gs.get("inferrer_representations_returned") == (["dense_vecs"] if encoded else []),
+                  f"returned {gs.get('inferrer_representations_returned')} for {encoded} encoded blocks")
+            native = gs.get("inferrer_native_max_length")
+            want = settings.relation.semantic_max_seq_length or native
+            c.add("max input length = verified native BGE-M3 limit (min(tokenizer, positions - 2))",
+                  native is not None and msl == want
+                  and native == min(gs.get("inferrer_tokenizer_model_max_length") or 0,
+                                    (gs.get("inferrer_max_position_embeddings") or 0) - 2),
+                  f"max_length={msl}, native={native}, tokenizer={gs.get('inferrer_tokenizer_model_max_length')}, "
+                  f"positions={gs.get('inferrer_max_position_embeddings')}")
         sm = sims if sims is not None else []
         ok_matrix = (sims is not None and gs.get("inferrer_similarity_ids") == ids and len(sm) == n
                      and all(len(row) == n for row in sm))
@@ -424,6 +442,11 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
             c.add("similarity matrix symmetric, scores in [-1, 1]",
                   all(abs(sm[i][j] - sm[j][i]) <= 1e-6 and -1 - 1e-6 <= sm[i][j] <= 1 + 1e-6
                       for i in range(n) for j in range(n)))
+            if settings.relation.method == "semantic_bge_m3":
+                c.add("self-similarity = 1 (normalised non-zero embeddings)",
+                      all(abs(sm[i][i] - 1) <= 1e-3 for i in range(n)),
+                      f"diagonal {min((sm[i][i] for i in range(n)), default=None)}"
+                      f"..{max((sm[i][i] for i in range(n)), default=None)}")
             if embeddings is not None:
                 e64 = embeddings.astype(np.float64)
                 again = e64 @ e64.T
@@ -563,6 +586,10 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "_token_counts": gs.get("inferrer_block_token_counts") or [],
         "_revision": gs.get("inferrer_semantic_model_revision"),
         "_device": gs.get("inferrer_embedding_device"),
+        "_m3": {k: gs.get(f"inferrer_{k}") for k in (
+            "embedding_library", "embedding_representation", "return_dense", "return_sparse",
+            "return_colbert_vecs", "padding", "tokenizer_model_max_length", "max_position_embeddings",
+            "native_max_length") if gs.get(f"inferrer_{k}") is not None},
     }
     dump(d / "evaluation.json", {k: v for k, v in row.items()
                                  if k not in ("source", "translation", "reference") and not k.startswith("_")})
@@ -595,8 +622,8 @@ LEXICAL_ONLY = {"n_lexical_labelled_edges", "tfidf_vectorization_s", "tfidf_voca
 
 
 def doc_columns(method: str) -> list[str]:
-    """L0-L4 keep DOC_COLUMNS exactly; S1 replaces the lexical columns with semantic ones."""
-    if method != "semantic_labse":
+    """L0-L4 keep DOC_COLUMNS exactly; S1/S2 replace the lexical columns with semantic ones."""
+    if method not in SEMANTIC_METHODS:
         return DOC_COLUMNS
     cols = []
     for c_ in DOC_COLUMNS:
@@ -653,6 +680,8 @@ def semantic_overall(rows: list[dict], settings: Settings) -> dict:
         **{f"pooled_nonseq_sim_{k}": v for k, v in pooled.items()},
         **{f"docmean_nonseq_sim_{k}": mean([r.get(f"nonseq_sim_{k}") for r in rows])
            for k in ("mean", "median", "max", "pct_above_threshold")},
+        # S2 (BGE-M3) configuration; empty for S1, so S1 reports are unchanged
+        **next((r["_m3"] for r in rows if r.get("_m3")), {}),
     }
 
 
@@ -821,11 +850,11 @@ def main() -> None:
                                          if tfidf_entries else None),
         "n_documents_empty_tfidf_vocabulary": (sum(1 for r in feat_rows if r["tfidf_vector_dim"] == 0)
                                                if feat_rows else None),
-        **(semantic_overall(rows, settings) if settings.relation.method == "semantic_labse" else {}),
+        **(semantic_overall(rows, settings) if settings.relation.method in SEMANTIC_METHODS else {}),
         # per-session lists (resumed runs) are written as JSON text
         **{f"notebook_{k}": json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in nb_timing.items()},
     }
-    if settings.relation.method == "semantic_labse":  # lexical-only keys do not apply
+    if settings.relation.method in SEMANTIC_METHODS:  # lexical-only keys do not apply
         for k in [k for k in overall if k.startswith(("lexical_", "tfidf_", "docmean_tfidf", "pooled_tfidf"))
                   or k in ("n_lexical_labelled_edges_total", "n_documents_empty_tfidf_vocabulary")]:
             del overall[k]

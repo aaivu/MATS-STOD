@@ -1,12 +1,18 @@
-"""Semantic (LaBSE) relationship identification over fixed structural blocks (Experiment S1).
+"""Semantic (bi-encoder) relationship identification over fixed structural blocks
+(Experiments S1 and S2).
 
 Same DAG as L1-L4 with the lexical score replaced by a dense-embedding score:
 
   * one structural block = one segment = one DAG node (connected_blocks);
-  * each block is encoded ONCE with sentence-transformers/LaBSE (bi-encoder, the
-    model's own tokenizer, pooling, dense projection and normalisation layers), from
-    the original block text: no NFC, no TF-IDF preprocessing, no translation;
-  * embeddings are L2-normalised, so cosine = dot product (N x 768 -> N x N);
+  * each block is encoded ONCE, from the original block text (no NFC, no TF-IDF
+    preprocessing, no instruction/prefix, no translation), by the model's own
+    tokenizer, pooling and normalisation:
+      - S1 `semantic_labse`: sentence-transformers/LaBSE via sentence-transformers
+        (CLS pooling -> dense projection -> normalise), 768-d;
+      - S2 `semantic_bge_m3`: BAAI/bge-m3 via FlagEmbedding's BGEM3FlagModel, DENSE
+        vectors only (return_dense=True, return_sparse=False,
+        return_colbert_vecs=False; CLS pooling -> L2 normalise), 1024-d;
+  * embeddings are L2-normalised, so cosine = dot product (N x dim -> N x N);
   * Si -> Si+1 always (sequential, 1.0); i -> j (i < j) when cosine > threshold
     (strictly greater, fixed 0.60). One edge per node pair: a consecutive pair that
     also passes carries both labels. No top-K, no parent cap, no score ranking.
@@ -19,6 +25,10 @@ Embeddings are cached on disk (SQLite) under a key that covers the block text an
 model identity, revision, effective input length, normalisation, precision and
 pooling. A resumed run therefore rebuilds exactly the same graph (the checkpoint
 compares edge sets), and the report exports each document's embeddings to .npz.
+
+The two methods share everything except loading and encoding (`SemanticEmbedder`
+backends); the similarity statistics, edge construction, stats and cache are common.
+LaBSE runs are unchanged by the BGE-M3 backend (same cache keys, same stats).
 
 This is unrelated to `relation/labse.py`, the earlier merged-segmentation LaBSE
 experiment; only its model-loading pattern is reused.
@@ -46,6 +56,12 @@ SEQUENTIAL = "sequential"
 SEMANTIC = "semantic"
 SCORE_DECIMALS = 6
 PERCENTILES = (25, 50, 75, 90, 95)
+
+#: relation.method -> embedding backend (library that loads and runs the bi-encoder).
+BACKENDS = {"semantic_labse": "sentence_transformers", "semantic_bge_m3": "flagembedding"}
+SEMANTIC_METHODS = tuple(BACKENDS)
+#: BGE-M3 hub files not needed for PyTorch dense inference (ONNX copy, README images).
+M3_IGNORE_PATTERNS = ["onnx/*", "imgs/*", "*.jpg", "*.webp", "*.DS_Store", ".gitattributes"]
 
 
 # ---- embedding cache ------------------------------------------------------------------
@@ -85,31 +101,43 @@ class EmbeddingCache:
 class SemanticEmbedder:
     """Loads the bi-encoder once per process and encodes blocks in batches.
 
-    `model` may be injected (tests); otherwise sentence-transformers loads
-    `relation.model_name` at the pinned or resolved hub revision.
+    `model` may be injected (tests); otherwise the backend of `relation.method` loads
+    `relation.model_name` at the pinned or resolved hub revision:
+    sentence-transformers (S1, LaBSE) or FlagEmbedding BGEM3FlagModel (S2, BGE-M3).
     """
 
     def __init__(self, settings: Settings, model: Any = None) -> None:
         rs = settings.relation
         self.rs = rs
+        self.backend = BACKENDS.get(rs.method, "sentence_transformers")
         self.model_name = rs.model_name
         self.revision = rs.semantic_model_revision
         self.precision = rs.semantic_precision
         self.batch_size = rs.batch_size
+        self.native_max_length: dict[str, Any] = {}
+        self.returned_representations: list[str] = []
         t0 = time.perf_counter()
         if model is None:
-            model = self._load(rs)
+            model = self._load(rs) if self.backend == "sentence_transformers" else self._load_m3(rs)
         else:
             self.device = getattr(model, "device", "cpu")
         self.model = model
         self.load_s = time.perf_counter() - t0
-        self.max_seq_length = int(model.max_seq_length)
-        self.dim = int(model.get_sentence_embedding_dimension())
+        if self.backend == "flagembedding":
+            self.max_seq_length = self._m3_max_length(model, rs)
+            self.dim = int(model.model.model.config.hidden_size)
+            self.device = str(model.target_devices[0])
+            pool = str(getattr(model, "pooling_method", "cls")).upper()
+            self.pooling = (f"{type(model.model.model).__name__} -> {pool} pooling (dense_vecs)"
+                            + (" -> L2 normalize" if rs.normalize_embeddings else ""))
+        else:
+            self.max_seq_length = int(model.max_seq_length)
+            self.dim = int(model.get_sentence_embedding_dimension())
+            self.pooling = self._describe_pooling(model)
+            self.device = str(getattr(model, "device", "cpu"))
         if self.dim != rs.embedding_dim:
             raise RuntimeError(f"{rs.model_name} gives {self.dim}-d embeddings, "
                                f"config says {rs.embedding_dim}")
-        self.pooling = self._describe_pooling(model)
-        self.device = str(getattr(model, "device", "cpu"))
         self.cache = EmbeddingCache(rs.semantic_cache_path) if rs.semantic_cache_path else None
         self._memory: dict[str, np.ndarray] = {}
         self.load_reported = False  # the load time is reported once, by the first document
@@ -142,6 +170,63 @@ class SemanticEmbedder:
               f"(max_seq_length {model.max_seq_length}, {self.precision})", file=sys.stderr)
         return model
 
+    def _load_m3(self, rs) -> Any:
+        """BAAI/bge-m3 via FlagEmbedding (dense only; sparse/ColBERT heads never used)."""
+        try:
+            import torch
+            from FlagEmbedding import BGEM3FlagModel
+            from huggingface_hub import snapshot_download
+        except ImportError as exc:  # pragma: no cover - depends on the environment
+            raise RuntimeError("FlagEmbedding is not installed. "
+                               "Run: uv sync --extra reranker") from exc
+        torch.manual_seed(rs.seed)
+        np.random.seed(rs.seed)
+        if self.revision is None:  # record the exact hub commit the run used
+            try:
+                from huggingface_hub import HfApi
+                self.revision = HfApi().model_info(rs.model_name).sha
+            except Exception:  # offline: the locally cached snapshot is used
+                self.revision = None
+        # FlagEmbedding downloads a hub id without a revision (and with the ONNX copy), so
+        # the pinned snapshot is resolved here and its local folder is passed instead.
+        path = snapshot_download(rs.model_name, revision=self.revision,
+                                 ignore_patterns=M3_IGNORE_PATTERNS)
+        device = rs.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
+        if self.precision == "float16" and not str(device).startswith("cuda"):
+            raise ValueError("semantic_precision float16 needs a CUDA device")
+        model = BGEM3FlagModel(
+            path, normalize_embeddings=rs.normalize_embeddings,
+            use_fp16=self.precision == "float16", use_bf16=False,
+            devices=device,                      # one device: no multi-process pool
+            pooling_method="cls",                # BGE-M3's own dense pooling
+            query_instruction_for_retrieval=None,  # no instruction / prefix
+            batch_size=rs.batch_size,
+            return_dense=True, return_sparse=False, return_colbert_vecs=False)
+        model.model.to(device)
+        model.model.eval()
+        max_len = self._m3_max_length(model, rs)
+        print(f"Semantic model loaded: {rs.model_name}@{self.revision} on {device} via "
+              f"FlagEmbedding BGEM3FlagModel (dense only, max_length {max_len}, {self.precision})",
+              file=sys.stderr)
+        return model
+
+    def _m3_max_length(self, model: Any, rs) -> int:
+        """Effective input limit: the tokenizer's model_max_length, capped by the position
+        embeddings (XLM-RoBERTa reserves padding_idx + 1 positions); verified at load."""
+        tok_max = int(model.tokenizer.model_max_length)
+        cfg = model.model.model.config
+        pos_max = int(cfg.max_position_embeddings) - int(getattr(cfg, "pad_token_id", 1) or 0) - 1
+        native = min(tok_max, pos_max)
+        self.native_max_length = {"tokenizer_model_max_length": tok_max,
+                                  "max_position_embeddings": int(cfg.max_position_embeddings),
+                                  "native_max_length": native}
+        if rs.semantic_max_seq_length is not None:
+            if rs.semantic_max_seq_length > native:
+                raise ValueError(f"semantic_max_seq_length {rs.semantic_max_seq_length} exceeds "
+                                 f"the model's native limit {native}")
+            return int(rs.semantic_max_seq_length)
+        return native
+
     @staticmethod
     def _describe_pooling(model: Any) -> str:
         try:
@@ -150,9 +235,24 @@ class SemanticEmbedder:
             return type(model).__name__
 
     def config(self) -> dict[str, Any]:
-        return {"model": self.model_name, "revision": self.revision, "dim": self.dim,
-                "max_seq_length": self.max_seq_length, "normalize": self.rs.normalize_embeddings,
-                "precision": self.precision, "pooling": self.pooling}
+        cfg = {"model": self.model_name, "revision": self.revision, "dim": self.dim,
+               "max_seq_length": self.max_seq_length, "normalize": self.rs.normalize_embeddings,
+               "precision": self.precision, "pooling": self.pooling}
+        if self.backend == "flagembedding":  # LaBSE keys stay exactly as in S1
+            cfg.update(library="FlagEmbedding.BGEM3FlagModel", representation="dense",
+                       return_sparse=False, return_colbert_vecs=False, instruction=None)
+        return cfg
+
+    def extra_stats(self) -> dict[str, Any]:
+        """Backend-specific stats (none for LaBSE, so S1 stats are unchanged)."""
+        if self.backend != "flagembedding":
+            return {}
+        return {"embedding_library": "FlagEmbedding.BGEM3FlagModel",
+                "embedding_representation": "dense",
+                "return_dense": True, "return_sparse": False, "return_colbert_vecs": False,
+                "representations_returned": self.returned_representations,
+                "padding": "dynamic (per batch, length-sorted)",
+                **self.native_max_length}
 
     def key(self, text: str) -> str:
         """Embedding cache key: text + model identity and inference configuration."""
@@ -173,6 +273,7 @@ class SemanticEmbedder:
     def embed(self, texts: list[str]) -> tuple[np.ndarray, dict[str, Any]]:
         """One normalised vector per text (each distinct text encoded once)."""
         keys = [self.key(t) for t in texts]
+        self.returned_representations = []  # what this call's encode returned ([] if all cached)
         found = {k: self._memory[k] for k in keys if k in self._memory}
         missing = [k for k in dict.fromkeys(keys) if k not in found]
         if self.cache is not None and missing:
@@ -192,9 +293,21 @@ class SemanticEmbedder:
                 import contextlib
                 ctx = contextlib.nullcontext()
             with ctx:
-                vectors = self.model.encode(batch, batch_size=self.batch_size,
-                                            normalize_embeddings=self.rs.normalize_embeddings,
-                                            convert_to_numpy=True, show_progress_bar=False)
+                if self.backend == "flagembedding":
+                    out = self.model.encode(batch, batch_size=self.batch_size,
+                                            max_length=self.max_seq_length, return_dense=True,
+                                            return_sparse=False, return_colbert_vecs=False)
+                    self.returned_representations = sorted(
+                        k for k, v in out.items() if v is not None)
+                    if self.returned_representations != ["dense_vecs"]:
+                        raise RuntimeError(f"BGE-M3 returned {self.returned_representations}, "
+                                           "expected dense_vecs only")
+                    vectors = np.asarray(out["dense_vecs"], dtype=np.float32)
+                    vectors = vectors.reshape(len(batch), -1)
+                else:
+                    vectors = self.model.encode(batch, batch_size=self.batch_size,
+                                                normalize_embeddings=self.rs.normalize_embeddings,
+                                                convert_to_numpy=True, show_progress_bar=False)
             self._sync()
             embed_s = time.perf_counter() - t0
             n_batches = math.ceil(len(batch) / self.batch_size)
@@ -213,9 +326,9 @@ _EMBEDDERS: dict[tuple, SemanticEmbedder] = {}
 
 def get_embedder(settings: Settings) -> SemanticEmbedder:
     rs = settings.relation
-    key = (rs.model_name, rs.semantic_model_revision, rs.device, rs.semantic_max_seq_length,
-           rs.batch_size, rs.normalize_embeddings, rs.semantic_precision, rs.semantic_cache_path,
-           rs.seed)
+    key = (rs.method, rs.model_name, rs.semantic_model_revision, rs.device,
+           rs.semantic_max_seq_length, rs.batch_size, rs.normalize_embeddings,
+           rs.semantic_precision, rs.semantic_cache_path, rs.seed)
     if key not in _EMBEDDERS:
         _EMBEDDERS[key] = SemanticEmbedder(settings)
     return _EMBEDDERS[key]
@@ -274,12 +387,14 @@ def semantic_edges(segments: list[Segment], sims: np.ndarray, threshold: float) 
 
 
 class SemanticEdgeInferrer(EdgeInferrer):
-    """Sequential + LaBSE cosine edges (bi-encoder on GPU when available; no LLM call)."""
+    """Sequential + bi-encoder cosine edges (S1 LaBSE, S2 BGE-M3 dense; no LLM call)."""
 
     name = "semantic_labse"
 
     def __init__(self, settings: Settings, embedder: SemanticEmbedder | None = None) -> None:
         self.settings = settings
+        if settings.relation.method in BACKENDS:
+            self.name = settings.relation.method
         self.threshold = settings.relation.semantic_threshold
         self.embedder = embedder or get_embedder(settings)
 
@@ -349,4 +464,5 @@ class SemanticEdgeInferrer(EdgeInferrer):
             # Saved for analysis (row/column order = segment order); not used in prompts.
             "similarity_ids": [s.seg_id for s in ordered],
             "similarity_matrix": [[round(float(x), SCORE_DECIMALS) for x in row] for row in sims],
+            **emb.extra_stats(),
         })
