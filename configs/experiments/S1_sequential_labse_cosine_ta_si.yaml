@@ -1,0 +1,45 @@
+# Experiment S1 (ta -> si): sequential + LaBSE semantic DAG, Tamil source, Sinhala target.
+# Identical to S1_sequential_labse_cosine.yaml (si -> ta) except the direction, the memory
+# prompt (memory/v2_ta_si), run_name, LLM cache path and embedding cache path. Same blocks
+# (connected_blocks: one blank-line block = one segment = one DAG node), same Gemma 4 12B
+# settings, translate/v1, direct-parent memory context.
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the cosine similarity
+# of the two Tamil source blocks' LaBSE embeddings is > 0.60 (fixed; no S0 threshold analysis).
+# Each block is encoded once from its original text (sentence-transformers/LaBSE, pinned
+# revision, its own tokenizer, pooling, projection, L2 normalisation and max_seq_length).
+# One edge per pair; no top-K, no parent cap.
+# Documents: all 390 (--portion all); the P0 split file selects the 3 dev docs for the check.
+run_name: S1_sequential_labse_cosine_ta_si
+langs:
+  source: ta
+  target: si
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_S1_sequential_labse_cosine_ta_si.sqlite
+relation:
+  method: semantic_labse
+  model_name: sentence-transformers/LaBSE
+  semantic_model_revision: 836121a0533e5664b21c7aacc5d22951f2b8b25b   # hub commit, pinned
+  embedding_dim: 768
+  normalize_embeddings: true
+  semantic_threshold: 0.60
+  semantic_precision: float32
+  semantic_cache_path: .cache/embeddings_S1_sequential_labse_cosine_ta_si.sqlite
+  batch_size: 32
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_ta_si
+  request_token_limit: 16000
