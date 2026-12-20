@@ -1,0 +1,44 @@
+# Experiment S3: sequential + BGE cross-encoder semantic DAG (semantic series S1-S3).
+# Identical to S1/S2 except the relationship scorer: same blocks (connected_blocks: one
+# blank-line block = one segment = one DAG node), same Gemma 4 12B settings, same
+# translate/v1 and memory/v2_si_ta prompts, same direct-parent memory context.
+# Edges: Si -> Si+1 always (sequential 1.0) plus i -> j (i < j) when the sigmoid of the
+# cross-encoder logit for [query, passage] = [Sj, Si] is > 0.60 (fixed; no S0 analysis).
+# Every earlier-to-later pair is scored jointly (N(N-1)/2 pairs, no pre-filtering) by
+# BAAI/bge-reranker-v2-m3 through FlagEmbedding FlagReranker on the original block texts
+# (no instruction/prefix, no embeddings, no cosine). normalize=False: raw logits are kept
+# and the sigmoid is applied once. Native max length (8192 tokens for the combined pair,
+# verified at load) and FlagReranker's own truncation, recorded per pair.
+# The sigmoid score is a relevance score, not a cosine value nor a calibrated probability.
+# One edge per pair; no top-K, no parent cap. Pair-score cache separate from S1/S2.
+# Documents: all 390 (--portion all); the P0 split file is kept so the held-out test
+# results can be computed later (report --split ... --portion test) and for the dev check.
+run_name: S3_sequential_bge_cross_encoder
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_kaggle_S3_sequential_bge_cross_encoder.sqlite
+relation:
+  method: semantic_bge_reranker
+  model_name: BAAI/bge-reranker-v2-m3
+  semantic_model_revision: 953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e   # hub commit, pinned
+  semantic_threshold: 0.60
+  semantic_precision: float32
+  semantic_cache_path: .cache/pair_scores_S3_sequential_bge_cross_encoder.sqlite
+  batch_size: 32
+  seed: 42
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  prompt_version: memory/v2_si_ta
+  request_token_limit: 16000

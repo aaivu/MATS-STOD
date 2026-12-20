@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1, S2).
+"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1-S3).
 
   uv run python scripts/dag_experiment_report.py --run runs/L0_sequential_only-si-ta \
       --out outputs/L0_sequential_only/L0_sequential_only_si_ta.xlsx --expect sequential_only \
@@ -13,7 +13,8 @@ run stopped by the time guard), then:
   chrF++ word order 2), one document = one segment, plus corpus scores;
 * validates the graph and the context for each document (generic checks always;
   `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges;
-  `--expect lexical` the L1-L4 checks; `--expect semantic` the S1/S2 checks, plus BGE-M3 dense-only checks for S2);
+  `--expect lexical` the L1-L4 checks; `--expect semantic` the S1/S2 checks, plus BGE-M3 dense-only checks for S2, or
+  the S3 cross-encoder checks);
 * for semantic runs, exports each document's embeddings (embeddings.npz: ids, embeddings)
   from the run's embedding cache and checks the saved similarity matrix against them;
 * writes, per document, adjacency.json and evaluation.json next to the run artefacts,
@@ -53,10 +54,14 @@ from mats_stod.io.text import estimate_tokens
 from mats_stod.parsing.plaintext import PlainTextParser
 from mats_stod.relation.lexical import METHODS, make_vectorizer, tfidf_feature_stats, tfidf_similarity
 from mats_stod.relation.semantic import (
+    BI_ENCODER_METHODS,
+    CROSS_ENCODER_METHODS,
+    CROSS_INPUT_ORDER,
     SEMANTIC_METHODS,
     EmbeddingCache,
     nonsequential_pair_scores,
     similarity_summary,
+    stable_sigmoid,
 )
 
 EXCEL_CELL_LIMIT = 32000
@@ -243,6 +248,20 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
     })
     sims = gs.get("inferrer_similarity_matrix")
     semantic_run = settings.relation.method in SEMANTIC_METHODS
+    cross_run = settings.relation.method in CROSS_ENCODER_METHODS   # S3
+    rel_pairs = (gs.get("inferrer_pairs") or []) if cross_run else []
+    if cross_run and gs.get("inferrer_relevance_matrix") is not None:
+        dump(d / "relevance.json", {
+            "doc_id": doc_id, "ids": gs.get("inferrer_relevance_ids"),
+            "measure": "cross-encoder relevance = sigmoid(raw logit); not a cosine similarity",
+            "model": gs.get("inferrer_semantic_model"), "revision": gs.get("inferrer_semantic_model_revision"),
+            "threshold": gs.get("inferrer_semantic_threshold"), "threshold_rule": gs.get("inferrer_threshold_rule"),
+            "input_ordering": gs.get("inferrer_input_ordering"),
+            "matrix_convention": "row = earlier segment (passage), column = later segment (query); "
+                                 "null = not evaluated (diagonal and later-to-earlier); not mirrored",
+            "matrix": gs.get("inferrer_relevance_matrix"), "raw_matrix": gs.get("inferrer_relevance_raw_matrix"),
+            "pairs": rel_pairs,
+        })
     if sims is not None and semantic_run:
         dump(d / "similarity.json", {
             "doc_id": doc_id, "ids": gs.get("inferrer_similarity_ids"), "measure": "cosine",
@@ -389,7 +408,93 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                       "(= union of the single-length vocabularies)",
                       combined == set().union(*per_len.values()) and len(combined) == cols_,
                       ", ".join(f"{k}-grams={len(v)}" for k, v in per_len.items()) + f", combined={cols_}")
-    if expect == "semantic":
+    if expect == "semantic" and cross_run:   # S3: cross-encoder relevance
+        thr = settings.relation.semantic_threshold
+        model = settings.relation.model_name
+        c.add(f"semantic threshold = configured {thr}" + (f" (expected {expect_threshold})" if expect_threshold is not None else ""),
+              gs.get("inferrer_semantic_threshold") == thr and (expect_threshold is None or abs(thr - expect_threshold) < 1e-12),
+              f"graph stats {gs.get('inferrer_semantic_threshold')}")
+        c.add(f"semantic model = configured {model}" + (f" (expected {expect_model})" if expect_model else ""),
+              gs.get("inferrer_semantic_model") == model and (expect_model is None or model == expect_model),
+              f"graph stats {gs.get('inferrer_semantic_model')}@{gs.get('inferrer_semantic_model_revision')}")
+        c.add("cross-encoder (FlagReranker): no block embeddings, no cosine similarity",
+              str(gs.get("inferrer_architecture", "")).startswith("cross-encoder")
+              and gs.get("inferrer_crossencoder_library") == "FlagEmbedding.FlagReranker"
+              and not any(k in gs for k in ("inferrer_embedding_dim", "inferrer_embedding_cache_keys",
+                                            "inferrer_similarity_matrix")),
+              f"architecture {gs.get('inferrer_architecture')}")
+        want_pairs = {(ids[i], ids[j]) for i in range(n) for j in range(i + 1, n)}
+        got_pairs = [(p["src"], p["dst"]) for p in rel_pairs]
+        c.add("every earlier-to-later pair scored once: N(N-1)/2 pairs, no self or reverse pairs",
+              len(got_pairs) == len(set(got_pairs)) == n * (n - 1) // 2 == len(want_pairs)
+              and set(got_pairs) == want_pairs
+              and gs.get("inferrer_n_candidate_pairs") == gs.get("inferrer_n_pair_scores") == len(got_pairs)
+              == (gs.get("inferrer_n_pairs_scored") or 0) + (gs.get("inferrer_n_pair_cache_hits") or 0),
+              f"{len(got_pairs)} pairs for N={n} (scored {gs.get('inferrer_n_pairs_scored')}, "
+              f"cache hits {gs.get('inferrer_n_pair_cache_hits')})")
+        c.add("input order: query = later block (Sj), passage = earlier block (Si)",
+              gs.get("inferrer_input_ordering") == CROSS_INPUT_ORDER
+              and all(p["query_seg_id"] == p["dst"] and p["passage_seg_id"] == p["src"]
+                      and order[p["src"]] < order[p["dst"]] for p in rel_pairs))
+        raws = np.array([p["raw_score"] for p in rel_pairs], dtype=float)
+        norms = np.array([p["score"] for p in rel_pairs], dtype=float)
+        c.add("sigmoid applied exactly once: score = sigmoid(raw), finite, in [0, 1]",
+              bool(np.all(np.isfinite(raws)) and np.all(np.isfinite(norms))
+                   and np.all((norms >= 0) & (norms <= 1))
+                   and np.all(np.abs(norms - stable_sigmoid(raws)) <= 1e-6)),
+              f"raw {raws.min() if raws.size else None}..{raws.max() if raws.size else None}")
+        c.add(f"threshold applied to the sigmoid score (> {thr}), not to the raw logit",
+              all(p["above_threshold"] == (p["score"] > thr) for p in rel_pairs))
+        rm, rr = gs.get("inferrer_relevance_matrix"), gs.get("inferrer_relevance_raw_matrix")
+        by_ij = {(order[p["src"]], order[p["dst"]]): p for p in rel_pairs}
+        ok_rel = (rm is not None and rr is not None and gs.get("inferrer_relevance_ids") == ids
+                  and len(rm) == n and all(len(row) == n for row in rm))
+        c.add("relevance matrix: row = earlier, column = later; only i < j evaluated, not mirrored",
+              ok_rel and all((rm[i][j] is None and rr[i][j] is None) if i >= j
+                             else (rm[i][j] == by_ij[(i, j)]["score"] and rr[i][j] == by_ij[(i, j)]["raw_score"])
+                             for i in range(n) for j in range(n)))
+        native = gs.get("inferrer_native_max_length")
+        msl = gs.get("inferrer_max_combined_length")
+        want = settings.relation.semantic_max_seq_length or native
+        c.add("max combined input length = verified native limit (min(tokenizer, positions - 2))",
+              native is not None and msl == want and gs.get("inferrer_query_max_length") == msl * 3 // 4
+              and native == min(gs.get("inferrer_tokenizer_model_max_length") or 0,
+                                (gs.get("inferrer_max_position_embeddings") or 0) - 2),
+              f"max_length={msl}, query_max_length={gs.get('inferrer_query_max_length')}, native={native}")
+        ns = gs.get("inferrer_n_special_tokens_pair") or 0
+        tok_ok = msl is not None and all(
+            p["combined_tokens"] == p["query_tokens"] + p["passage_tokens"] + ns
+            and p["model_input_tokens"] <= msl
+            and p["truncated_query"] == (p["query_tokens"] > msl * 3 // 4)
+            and p["model_input_tokens"] == min(p["query_tokens"], msl * 3 // 4)
+            + min(p["passage_tokens"], msl - min(p["query_tokens"], msl * 3 // 4) - ns) + ns
+            for p in rel_pairs)
+        n_tr = sum(1 for p in rel_pairs if p["truncated_query"] or p["truncated_passage"])
+        c.add("truncation statistics consistent (per pair and totals)",
+              tok_ok and gs.get("inferrer_n_truncated_pairs") == n_tr
+              and gs.get("inferrer_n_pairs_over_max_length") == sum(1 for p in rel_pairs if p["combined_tokens"] > (msl or 0)),
+              f"max combined tokens {gs.get('inferrer_max_combined_tokens')}, truncated {n_tr}")
+        if ok_rel:
+            by_pair = {(order[e["src"]], order[e["dst"]]): e for e in edges}
+            c.add("all sequential edges retained (Si -> Si+1, score 1.0)",
+                  all((k, k + 1) in by_pair and by_pair[(k, k + 1)].get("relations", {}).get(SEQUENTIAL) == 1.0
+                      for k in range(n - 1)))
+            c.add(f"every non-consecutive edge is semantic with relevance > {thr}",
+                  all(SEMANTIC in e.get("relations", {}) and e["relations"][SEMANTIC] > thr for e in additional))
+            c.add(f"every semantic label has relevance > {thr} and equals the pair score (raw stored too)",
+                  all(e["relations"][SEMANTIC] > thr
+                      and e["relations"][SEMANTIC] == by_ij[(order[e["src"]], order[e["dst"]])]["score"]
+                      and e.get("scores", {}).get("semantic_raw") == by_ij[(order[e["src"]], order[e["dst"]])]["raw_score"]
+                      for e in semantic_labelled))
+            missing = [(i, j) for (i, j), p in by_ij.items() if p["score"] > thr
+                       and SEMANTIC not in by_pair.get((i, j), {}).get("relations", {})]
+            c.add(f"every pair with relevance > {thr} has a semantic edge", not missing, str(missing[:5]))
+            c.add("every edge stores its relevance score (also sequential-only edges)",
+                  all(e.get("scores", {}).get(SEMANTIC) == by_ij[(order[e["src"]], order[e["dst"]])]["score"]
+                      for e in edges))
+            c.add("no lexical or other relationship labels",
+                  all(set(e.get("relations", {})) <= {SEQUENTIAL, SEMANTIC} for e in edges))
+    if expect == "semantic" and not cross_run:
         thr = settings.relation.semantic_threshold
         model = settings.relation.model_name
         c.add(f"semantic threshold = configured {thr}" + (f" (expected {expect_threshold})" if expect_threshold is not None else ""),
@@ -586,6 +691,40 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
         "_token_counts": gs.get("inferrer_block_token_counts") or [],
         "_revision": gs.get("inferrer_semantic_model_revision"),
         "_device": gs.get("inferrer_embedding_device"),
+        **({  # S3 cross-encoder statistics (not added to other runs)
+            "n_candidate_pairs": gs.get("inferrer_n_candidate_pairs"),
+            "n_pair_scores": gs.get("inferrer_n_pair_scores"),
+            "n_pairs_scored": gs.get("inferrer_n_pairs_scored"),
+            "n_pair_cache_hits": gs.get("inferrer_n_pair_cache_hits"),
+            "n_crossencoder_batches": gs.get("inferrer_n_crossencoder_batches"),
+            "pair_generation_s": gs.get("inferrer_pair_generation_s"),
+            "crossencoder_scoring_s": gs.get("inferrer_crossencoder_scoring_s"),
+            "score_normalization_s": gs.get("inferrer_score_normalization_s"),
+            "avg_scoring_s_per_pair": (round(gs["inferrer_crossencoder_scoring_s"] / gs["inferrer_n_pairs_scored"], 6)
+                                       if gs.get("inferrer_n_pairs_scored") else None),
+            "max_combined_length": gs.get("inferrer_max_combined_length"),
+            "query_max_length": gs.get("inferrer_query_max_length"),
+            "max_combined_tokens": gs.get("inferrer_max_combined_tokens"),
+            "mean_combined_tokens": gs.get("inferrer_mean_combined_tokens"),
+            "n_pairs_over_max_length": gs.get("inferrer_n_pairs_over_max_length"),
+            "n_truncated_pairs": gs.get("inferrer_n_truncated_pairs"),
+            "n_truncated_query_side": gs.get("inferrer_n_truncated_query_side"),
+            "n_truncated_passage_side": gs.get("inferrer_n_truncated_passage_side"),
+            "pct_truncated_pairs": gs.get("inferrer_pct_truncated_pairs"),
+            "truncated_pairs": ", ".join(gs.get("inferrer_truncated_pairs") or []),
+            **{f"nonseq_rel_{k}": v for k, v in (gs.get("inferrer_nonseq_relevance") or {}).items()},
+            **{f"nonseq_rel_raw_{k}": v for k, v in (gs.get("inferrer_nonseq_relevance_raw") or {}).items()
+               if k not in ("n_above_threshold", "pct_above_threshold")},
+            "_nonseq_rel": [p["score"] for p in rel_pairs if order[p["dst"]] - order[p["src"]] >= 2],
+            "_nonseq_rel_raw": [p["raw_score"] for p in rel_pairs if order[p["dst"]] - order[p["src"]] >= 2],
+            "_combined_tokens": [p["combined_tokens"] for p in rel_pairs],
+            "_ce": {k: gs.get(f"inferrer_{k}") for k in (
+                "architecture", "crossencoder_library", "input_ordering", "score_normalization",
+                "threshold_rule", "truncation_strategy", "crossencoder_device", "crossencoder_precision",
+                "crossencoder_batch_size", "max_combined_length", "query_max_length", "n_special_tokens_pair",
+                "tokenizer_model_max_length", "max_position_embeddings", "native_max_length",
+                "embedding_statistics")},
+        } if cross_run else {}),
         "_m3": {k: gs.get(f"inferrer_{k}") for k in (
             "embedding_library", "embedding_representation", "return_dense", "return_sparse",
             "return_colbert_vecs", "padding", "tokenizer_model_max_length", "max_position_embeddings",
@@ -621,8 +760,30 @@ LEXICAL_ONLY = {"n_lexical_labelled_edges", "tfidf_vectorization_s", "tfidf_voca
                 "tfidf_matrix_shape", "tfidf_nnz", "tfidf_matrix_sparsity"}
 
 
+CE_COLUMNS = ["n_candidate_pairs", "n_pair_scores", "n_pairs_scored", "n_pair_cache_hits",
+              "n_crossencoder_batches", "avg_scoring_s_per_pair", "max_combined_length", "query_max_length",
+              "max_combined_tokens", "mean_combined_tokens", "n_pairs_over_max_length", "n_truncated_pairs",
+              "n_truncated_query_side", "n_truncated_passage_side", "pct_truncated_pairs", "truncated_pairs"]
+
+
 def doc_columns(method: str) -> list[str]:
-    """L0-L4 keep DOC_COLUMNS exactly; S1/S2 replace the lexical columns with semantic ones."""
+    """L0-L4 keep DOC_COLUMNS exactly; S1/S2 replace the lexical columns with semantic ones;
+    S3 replaces the embedding/cosine columns with cross-encoder ones (no embeddings in S3)."""
+    if method in CROSS_ENCODER_METHODS:
+        cols = []
+        for c_ in DOC_COLUMNS:
+            if c_ in LEXICAL_ONLY or c_ == "similarity_s":
+                continue
+            cols.append(c_)
+            if c_ == "n_eligible_nonsequential_pairs":
+                cols.append("n_semantic_labelled_edges")
+            if c_ == "block_identification_s":
+                cols += ["semantic_model_load_s", "pair_generation_s", "crossencoder_scoring_s",
+                         "score_normalization_s"]
+            if c_ == "graph_construction_s":
+                cols.append("graph_construction_excl_model_load_s")
+        return (cols + CE_COLUMNS + [f"nonseq_rel_{k}" for k in SIM_STATS]
+                + [f"nonseq_rel_raw_{k}" for k in SIM_STATS if k not in ("n_above_threshold", "pct_above_threshold")])
     if method not in SEMANTIC_METHODS:
         return DOC_COLUMNS
     cols = []
@@ -644,6 +805,73 @@ def doc_columns(method: str) -> list[str]:
 SEG_COLUMNS = ["doc_id", "seg_id", "order", "block_ids", "direct_parent_ids", "context_seg_ids",
                "context_tokens_est", "translation_tokens_in", "translation_tokens_out", "latency_s",
                "flags", "source_text", "translation", "context_text"]
+
+
+def crossencoder_overall(rows: list[dict], settings: Settings) -> dict:
+    """S3 overall: cross-encoder configuration, pairwise inference, truncation and pooled
+    relevance statistics (sigmoid and raw). No embedding statistics (not applicable)."""
+    rs = settings.relation
+    ce = next((r["_ce"] for r in rows if r.get("_ce")), {})
+    combined = [t for r in rows for t in r["_combined_tokens"]]
+    n_pairs = sum(r["n_candidate_pairs"] or 0 for r in rows)
+    n_trunc = sum(r["n_truncated_pairs"] or 0 for r in rows)
+    scored = sum(r["n_pairs_scored"] or 0 for r in rows)
+    score_s = sum(r["crossencoder_scoring_s"] or 0 for r in rows)
+    pooled = similarity_summary([x for r in rows for x in r["_nonseq_rel"]], rs.semantic_threshold)
+    pooled_raw = similarity_summary([x for r in rows for x in r["_nonseq_rel_raw"]], None)
+    per_doc = [r["n_candidate_pairs"] or 0 for r in rows]
+    return {
+        "semantic_model": rs.model_name,
+        "semantic_model_revision": next((r.get("_revision") for r in rows if r.get("_revision")), None),
+        "semantic_threshold": rs.semantic_threshold,
+        "semantic_threshold_rule": "sigmoid(raw cross-encoder logit) > threshold (fixed; no S0 threshold analysis)",
+        "semantic_score_type": "cross-encoder relevance (sigmoid of raw logit); not cosine, not a calibrated probability",
+        "crossencoder_architecture": ce.get("architecture"),
+        "crossencoder_library": ce.get("crossencoder_library"),
+        "crossencoder_input_ordering": ce.get("input_ordering"),
+        "crossencoder_score_normalization": ce.get("score_normalization"),
+        "crossencoder_truncation_strategy": ce.get("truncation_strategy"),
+        "crossencoder_device": ce.get("crossencoder_device"),
+        "crossencoder_precision": ce.get("crossencoder_precision"),
+        "crossencoder_batch_size": ce.get("crossencoder_batch_size"),
+        "max_combined_length": ce.get("max_combined_length"),
+        "query_max_length": ce.get("query_max_length"),
+        "n_special_tokens_pair": ce.get("n_special_tokens_pair"),
+        "tokenizer_model_max_length": ce.get("tokenizer_model_max_length"),
+        "max_position_embeddings": ce.get("max_position_embeddings"),
+        "native_max_length": ce.get("native_max_length"),
+        "embedding_statistics": ce.get("embedding_statistics"),
+        "n_semantic_labelled_edges_total": sum(r["n_semantic_labelled_edges"] for r in rows),
+        "n_candidate_pairs_total": n_pairs,
+        "n_pair_scores_total": sum(r["n_pair_scores"] or 0 for r in rows),
+        "n_pairs_scored_total": scored,
+        "n_pair_cache_hits_total": sum(r["n_pair_cache_hits"] or 0 for r in rows),
+        "n_crossencoder_batches_total": sum(r["n_crossencoder_batches"] or 0 for r in rows),
+        "avg_candidate_pairs_per_document": mean(per_doc),
+        "max_candidate_pairs_per_document": max(per_doc, default=None),
+        "semantic_model_load_s_total": round(sum(r["semantic_model_load_s"] or 0 for r in rows), 3),
+        "pair_generation_s_total": round(sum(r["pair_generation_s"] or 0 for r in rows), 3),
+        "crossencoder_scoring_s_total": round(score_s, 3),
+        "score_normalization_s_total": round(sum(r["score_normalization_s"] or 0 for r in rows), 4),
+        "avg_scoring_s_per_pair": round(score_s / scored, 6) if scored else None,
+        "graph_construction_excl_model_load_s_total": round(
+            sum(r["graph_construction_excl_model_load_s"] or 0 for r in rows), 3),
+        "combined_tokens_max": max(combined, default=None),
+        "combined_tokens_mean": round(statistics.mean(combined), 2) if combined else None,
+        "n_pairs_over_max_length_total": sum(r["n_pairs_over_max_length"] or 0 for r in rows),
+        "n_truncated_pairs_total": n_trunc,
+        "n_truncated_query_side_total": sum(r["n_truncated_query_side"] or 0 for r in rows),
+        "n_truncated_passage_side_total": sum(r["n_truncated_passage_side"] or 0 for r in rows),
+        "pct_truncated_pairs": round(100 * n_trunc / n_pairs, 4) if n_pairs else None,
+        "n_documents_with_truncated_pairs": sum(1 for r in rows if r["n_truncated_pairs"]),
+        **{f"pooled_nonseq_rel_{k}": v for k, v in pooled.items()},
+        **{f"pooled_nonseq_rel_raw_{k}": v for k, v in pooled_raw.items()
+           if k not in ("n_above_threshold", "pct_above_threshold")},
+        **{f"docmean_nonseq_rel_{k}": mean([r.get(f"nonseq_rel_{k}") for r in rows])
+           for k in ("mean", "median", "max", "pct_above_threshold")},
+        **{f"docmean_nonseq_rel_raw_{k}": mean([r.get(f"nonseq_rel_raw_{k}") for r in rows])
+           for k in ("mean", "median", "max")},
+    }
 
 
 def semantic_overall(rows: list[dict], settings: Settings) -> dict:
@@ -850,7 +1078,9 @@ def main() -> None:
                                          if tfidf_entries else None),
         "n_documents_empty_tfidf_vocabulary": (sum(1 for r in feat_rows if r["tfidf_vector_dim"] == 0)
                                                if feat_rows else None),
-        **(semantic_overall(rows, settings) if settings.relation.method in SEMANTIC_METHODS else {}),
+        **(semantic_overall(rows, settings) if settings.relation.method in BI_ENCODER_METHODS
+           else crossencoder_overall(rows, settings) if settings.relation.method in CROSS_ENCODER_METHODS
+           else {}),
         # per-session lists (resumed runs) are written as JSON text
         **{f"notebook_{k}": json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in nb_timing.items()},
     }
@@ -858,6 +1088,8 @@ def main() -> None:
         for k in [k for k in overall if k.startswith(("lexical_", "tfidf_", "docmean_tfidf", "pooled_tfidf"))
                   or k in ("n_lexical_labelled_edges_total", "n_documents_empty_tfidf_vocabulary")]:
             del overall[k]
+    if settings.relation.method in CROSS_ENCODER_METHODS:  # no cosine step in S3
+        del overall["similarity_s_total"]
     overall["evaluation_s"] = round(time.perf_counter() - t_eval, 3)
     if "notebook_model_load_s" in overall:
         overall["total_pipeline_s"] = round(
