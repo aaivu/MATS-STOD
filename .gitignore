@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 runs/
+outputs/arranged-government/
 data/raw/
 # Keep imported glossaries and their review reports local.
 data/glossaries/
