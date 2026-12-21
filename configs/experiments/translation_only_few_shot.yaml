@@ -1,0 +1,13 @@
+# Whole-document translation using five Sinhala–Tamil examples.
+# No segmentation, graph, memory, NER, or terminology extraction.
+run_name: translation_only_few_shot
+translation:
+  condition: single_llm_document
+  prompt_version: translate/document_few_shot_v1
+  request_token_limit: 32000
+terminology:
+  enabled: false
+ner:
+  enabled: false
+llm:
+  max_output_tokens: 8192
