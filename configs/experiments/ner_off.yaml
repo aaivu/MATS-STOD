@@ -1,0 +1,15 @@
+# Experiment 1: blank-line segments + graph edges + translation. No NER.
+run_name: ner_off
+llm:
+  provider: openai_compat
+  model: google/gemma-4-12B-it-qat-q4_0-gguf:Q4_0
+  max_output_tokens: 4096
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+terminology:
+  enabled: false
+ner:
+  enabled: false

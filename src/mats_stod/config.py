@@ -239,6 +239,38 @@ class TerminologySettings(BaseModel):
     request_token_limit: int = Field(default=32000, gt=0)
     enforcement: Literal["preferred_with_inflection"] = "preferred_with_inflection"
 
+class NerSettings(BaseModel):
+    """Named entities from a local token-classification model, shown to the translator."""
+
+    enabled: bool = False
+    #: Model folder. None falls back to $MATS_STOD_NER_MODEL.
+    model_path: str | None = None
+    #: Labels kept from the model's BIO tag set (B-/I- prefixes removed).
+    entity_types: list[str] = Field(default_factory=lambda: ["PER", "ORG", "LOC"])
+    min_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    device: int = -1  # -1 = CPU, 0 = first GPU
+    stride: int = Field(default=64, ge=0)
+    #: Optional Sinhala-Tamil entity table (JSON list of {si, ta}, or CSV with si,ta columns).
+    #: Entities found in it get their approved Tamil term in the prompt; others go to the model.
+    entity_table: str | list[str] | None = None  # one path, or several in priority order
+    #: Hybrid NER: "llm" sends each segment and the tagger's entities to the LLM, which drops
+    #: noise, fixes spans and types, adds missed names and gives each one's base form
+    #: (used as a second table lookup). "none" keeps the tagger's output as it is.
+    #: "add": the tagger's entities are kept unchanged and one LLM call per segment only
+    #: finds the named entities the tagger missed.
+    refine: Literal["none", "llm", "add"] = "none"
+    refine_prompt_version: str = "ner/refine_v1"
+    add_prompt_version: str = "ner/add_v1"
+    refine_max_output_tokens: int = Field(default=1024, gt=0)
+    #: Component-wise lookup: checked list of institution words (JSON list of {si, ta}). When
+    #: set, an ORG/LOC/MISC entity not found as a whole gets terms for its parts, from this
+    #: list and the entity tables (official table first, then place tables). None = off.
+    component_table: str | None = None
+    #: Morphology-aware lookup: an entity with no exact table match is looked up again with
+    #: every word stemmed (case endings removed), on both the entity and the table keys.
+    #: Person names and short one-word stems are skipped. Runs after component lookup, only
+    #: for entities that got no parts.
+    stem_lookup: bool = False
 
 class EvaluationSettings(BaseModel):
     primary_metric: str = "chrf++"
@@ -334,6 +366,7 @@ class Settings(BaseModel):
     translation: TranslationSettings = Field(default_factory=TranslationSettings)
     memory: MemorySettings = Field(default_factory=MemorySettings)
     terminology: TerminologySettings = Field(default_factory=TerminologySettings)
+    ner: NerSettings = Field(default_factory=NerSettings)
     evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
     paths: PathSettings = Field(default_factory=PathSettings)
 

@@ -23,3 +23,12 @@ data/gold/
 .cache/
 experiments.xlsx
 vendor/
+
+results/
+outputs/
+data/graft_pairs/
+data/parallel_pairs/
+# Run outputs and local NER data (leading "/" = top-level folder only, so configs/experiments stays tracked)
+/experiments/
+/ner_output/
+data/named_enities/

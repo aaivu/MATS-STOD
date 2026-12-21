@@ -32,6 +32,11 @@ reranker = [
     "flagembedding>=1.3",
     "pyarrow<26",
 ]
+# Named-entity recognition with a local fine-tuned XLM-R model.
+ner = [
+    "transformers>=4.40",
+    "torch>=2.0",
+]
 
 [project.scripts]
 # main() wraps app() so expected conditions, such as a dry run finding
@@ -39,7 +44,7 @@ reranker = [
 mats-stod = "mats_stod.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = ["pytest>=8.0", "ruff>=0.5", "openpyxl>=3.1"]
 
 [build-system]
 requires = ["hatchling"]

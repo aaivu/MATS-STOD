@@ -1,0 +1,23 @@
+# NER on, NO entity-table lookup, few-shot guideline prompt (translate/v5_few_shot_ner_ta-si), Tamil to Sinhala.
+# Same as ner_table_ta-si.yaml except that ner.entity_table is not set, so entities get no approved target term.
+# Direction is also passed on the command line (--source ta --target si).
+run_name: ner_fewshot_ta-si
+langs:
+  source: ta
+  target: si
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v5_few_shot_ner_ta-si
+terminology:
+  enabled: false
+ner:
+  enabled: true
+paths:
+  runs: experiments/ner_fewshot

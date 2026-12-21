@@ -153,6 +153,36 @@ def test_block_translation_keeps_blank_line_boundaries(workspace, tmp_path, cond
     assert report["documents"][0]["doc_id"] == "letter"
 
 
+def test_skip_done_translates_only_unfinished_documents(workspace, tmp_path):
+    no_glossary = tmp_path / "no_glossary.yaml"
+    no_glossary.write_text("terminology:\n  enabled: false\n", encoding="utf-8")
+    args = ["translate", "--config", str(workspace), "--experiment", str(no_glossary),
+            "--provider", "fake",
+            "--data", "data/samples", "--portion", "all", "--source", "si", "--target", "ta",
+            "--skip-evaluation", "--run-id", "partial"]
+    run(*args, "--doc-id", "notice_02")
+    documents = tmp_path / "runs" / "partial" / "documents"
+    finished = documents / "notice_02" / "stats.json"
+    before = finished.stat().st_mtime_ns
+
+    result = run(*args, "--skip-done")
+    assert "Already translated in this run: 1;" in result.output
+    assert "translating notice_02" not in result.output
+    assert finished.stat().st_mtime_ns == before
+    assert len(list(documents.iterdir())) > 1
+
+    # A document that was interrupted while being saved is translated again.
+    finished.unlink()
+    result = run(*args, "--skip-done")
+    assert "translating notice_02" in result.output and finished.exists()
+    assert "Nothing to do." in run(*args, "--skip-done").output
+
+
+def test_skip_done_needs_a_run_id(workspace):
+    result = runner.invoke(app, ["translate", "--config", str(workspace), "--skip-done"])
+    assert result.exit_code != 0
+
+
 def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_path, monkeypatch):
     from collections import Counter
 

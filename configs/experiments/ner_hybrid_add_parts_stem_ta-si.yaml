@@ -1,0 +1,29 @@
+# E6 = E5 (ner_hybrid_add_parts_ta-si.yaml) + morphology-aware lookup: an entity with no exact
+# table match is looked up again with case endings stripped from every word (PER skipped).
+# Nothing else differs from E5, so E6 - E5 measures the stem lookup alone.
+run_name: ner_hybrid_add_parts_stem_ta-si
+langs:
+  source: ta
+  target: si
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v6_few_shot_ner_parts_ta-si
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+  refine: add
+  component_table: data/named_enities/components-si-ta.json
+  stem_lookup: true
+paths:
+  runs: experiments/ner_table

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.14"
 resolution-markers = [
     "python_full_version >= '3.12' and sys_platform == 'win32'",
@@ -1269,6 +1269,10 @@ gemini = [
 labse = [
     { name = "sentence-transformers" },
 ]
+ner = [
+    { name = "torch" },
+    { name = "transformers" },
+]
 openai = [
     { name = "openai" },
 ]
@@ -1279,6 +1283,7 @@ reranker = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "openpyxl" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1301,13 +1306,16 @@ requires-dist = [
     { name = "scikit-learn", specifier = ">=1.4" },
     { name = "sentence-transformers", marker = "extra == 'labse'", specifier = ">=3.0" },
     { name = "setuptools", marker = "extra == 'comet'", specifier = "<81" },
+    { name = "torch", marker = "extra == 'ner'", specifier = ">=2.0" },
+    { name = "transformers", marker = "extra == 'ner'", specifier = ">=4.40" },
     { name = "typer", specifier = ">=0.12" },
     { name = "unbabel-comet", marker = "extra == 'comet'", specifier = ">=2.2.7" },
 ]
-provides-extras = ["labse", "gemini", "openai", "comet", "reranker"]
+provides-extras = ["labse", "gemini", "openai", "comet", "reranker", "ner"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "openpyxl", specifier = ">=3.1" },
     { name = "pytest", specifier = ">=8.0" },
     { name = "ruff", specifier = ">=0.5" },
 ]

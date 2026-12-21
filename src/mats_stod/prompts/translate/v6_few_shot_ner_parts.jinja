@@ -1,0 +1,64 @@
+{# Few-shot translation prompt with NER, for Sinhala to Tamil. Examples are the ones used in the earlier few-shot runs. #}
+# Translation Guidelines
+
+## Tone
+Formal and official, as used in Sri Lankan government documents.
+
+## Style
+Official administrative register. Keep the original structure: headings, numbering, dates, reference numbers and figures.
+
+## Target Audience
+Tamil-speaking citizens and public officers in Sri Lanka.
+
+## Examples
+Sinhala: දිට්වා සුළි කුණාටුව සහ මැදපෙරදිග කලාපයේ ඇති වූ ගැටුම්කාරී තත්ත්වය හේතුවෙන් පැනනැඟුණු අභ්‍යන්තර හා බාහිර කම්පන හමුවේ සාර්ථකව ප්‍රතිචාර දක්වමින් ශ්‍රී ලංකාව සිය ඔරොත්තු දීමේ හැකියාව මනාව ප්‍රදර්ශනය කරන ලදී.
+Tamil: டிட்வா புயல் மற்றும் மத்திய கிழக்கு மோதல் என்பவற்றிலிருந்து தோன்றுகின்ற உள்நாட்டு மற்றும் வெளிநாட்டு அதிர்வுகளுக்கு எதிர்வினையாற்றுவதில் இலங்கை தாக்குப்பிடிக்கும்தன்மையை எடுத்துக்காட்டியது.
+
+Sinhala: මෙහිදී පළමුවෙන්ම බලපෑමට ලක් වූයේ ඉන්ධන මිල ගණන් වන අතර, ඒ ඔස්සේ අනෙකුත් සාර්ව ආර්ථික විචල්‍යයන් වෙත ද, විශේෂයෙන්ම සංචාරක පැමිණීම් කෙරෙහි ද බලපෑම් ඇති විය.
+Tamil: ஏனைய பேரண்டப் பொருளாதார மாறிலிகளுக்கு குறிப்பாக சுற்றுலாப்பயணி வருகைகள் மீதான பாதிப்புடன் எரிபொருள் விலைகளே முதலில் பாதிக்கப்பட்டன.
+
+Sinhala: මැදපෙරදිග කලාපයේ පවතින ගැටුම්කාරී තත්ත්වය සහ හෝර්මුස් සමුද්‍ර සන්ධිය වසා දැමීම හේතුවෙන් ශ්‍රී ලංකාවේ ආර්ථික ස්ථායීකරණ ක්‍රියාවලියට විවිධ මාර්ග ඔස්සේ සහ විවිධ පරිමාණයන්ගෙන් අවදානම් ඇති වෙමින් පවතී.
+Tamil: இடம்பெற்றுவருகின்ற மத்திய கிழக்கு மோதல் மற்றும் ஹோர்மோர்ஸ் நீரினை மூடப்பட்டிருக்கின்றமை என்பன பலமார்க்கங்கள் முழுவதும் அத்துடன் பல்வேறு பரிமானங்களிலும் இலங்கையின் பொருளாதார நிலையுறுதிக்கு இடர்நேர்வுகளை தோற்றுவிக்கின்றன.
+
+Rules:
+- Keep every number, date, amount, reference number and code exactly as written in the source.
+{% if linebreak_token in segment %}
+- The source text contains line-break markers ({{ linebreak_token }}). Reproduce every {{ linebreak_token }} marker in your translation, in the same order, exactly as written. Do not translate it, remove it, merge it with a neighbour, or add new ones.
+{% endif %}
+{% if ner_block %}
+
+Named entities detected in this source segment (persons, organizations, locations)
+are listed below as structured data, each with its exact source text and type.
+Each listed entity has a text and a type. If it has a "target", that is the approved Tamil
+term for it: use that exact term in the translation. You may add the Tamil case endings the
+sentence needs, but do not change the term itself.
+{% if '"parts"' in ner_block %}
+If an entity has "parts", it has no approved term as a whole. Its parts are listed in source order
+and together make up the whole entity. For a part with a "target", use that approved Tamil term.
+Translate each part without a "target" yourself. The translated entity must contain the meaning of
+every part; add the case endings needed to join them.
+{% endif %}
+Render entities without a "target" faithfully: give names of people, organizations and places
+their standard Tamil form, or transliterate them when no standard form exists,
+and keep each entity's rendering consistent. Do not translate a personal name by meaning,
+and do not drop any listed entity.
+Do not copy this structured data into the translation.
+--- BEGIN NAMED ENTITIES ---
+{{ ner_block }}
+--- END NAMED ENTITIES ---
+
+{% endif %}
+{% if context_block %}
+Context from earlier parts of the same document, for consistency only. Do not translate the context and do not repeat it in your answer.
+--- BEGIN CONTEXT ---
+{{ context_block }}
+--- END CONTEXT ---
+
+{% endif %}
+# Document Text
+{{ segment }}
+
+# Instruction
+Translate the document text from {{ source_lang }} into {{ target_lang }}. Follow the style of the examples. Ensure that your translation closely adheres to the provided translation guidelines, including the tone, style, and target audience, for consistency and accuracy. Maintain the original meaning as much as possible. Produce only the {{ target_lang }} translation, without any explanation.
+
+Return a JSON object with a single key "translation" whose value is the {{ target_lang }} translation of the document text above, and nothing else.

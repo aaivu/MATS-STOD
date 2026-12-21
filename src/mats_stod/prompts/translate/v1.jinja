@@ -21,6 +21,18 @@ definitions, annotations, or this structured data into the translation.
 {{ terminology_block }}
 --- END APPROVED TERMINOLOGY ---
 {% endif %}
+{% if ner_block %}
+Named entities detected in this source segment (persons, organizations, locations)
+are listed below as structured data, each with its exact source text and type.
+Render every listed entity faithfully: give names of people, organizations and places
+their standard {{ target_lang }} form, or transliterate them when no standard form exists,
+and keep each entity's rendering consistent. Do not translate a personal name by meaning,
+and do not drop any listed entity. Approved terminology takes precedence over this list.
+Do not copy this structured data into the translation.
+--- BEGIN NAMED ENTITIES ---
+{{ ner_block }}
+--- END NAMED ENTITIES ---
+{% endif %}
 {% if context_block %}
 {% if context_mode == 'graft_baseline' %}
 The context is structured memory from direct predecessors. Follow its established

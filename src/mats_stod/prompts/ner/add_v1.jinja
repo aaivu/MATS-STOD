@@ -1,0 +1,22 @@
+{# Hybrid NER, "add" mode: the XLM-R entities are kept; the LLM only finds the missed ones. #}
+You are finding named entities in a {{ source_lang }} official letter from Sri Lanka.
+
+A tagger already found the entities listed below. Do not repeat them, and do not change them.
+Find the person, organization and place names in the text that are NOT in that list.
+
+- Types: {{ types }} (PER = person, ORG = organization, office or institution,
+  LOC = place, road, village or address part).
+- "text": the entity exactly as it is written in the text, character for character
+  (copy it; it must occur in the text). Include every word of the name and nothing more.
+- "base": the same entity in its base (dictionary) form, in {{ source_lang }}: remove case,
+  possessive, locative, dative and plural endings and punctuation. Do not translate.
+- Do not list dates, numbers, amounts, reference numbers, single letters or ordinary words.
+
+Entities already found:
+{{ candidates }}
+
+Text:
+{{ segment }}
+
+Return a JSON object: {"entities": [{"text": "...", "type": "PER|ORG|LOC", "base": "..."}, ...]}.
+Return {"entities": []} if the tagger already found every named entity.

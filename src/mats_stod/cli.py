@@ -227,6 +227,12 @@ def _translation_discovery(
     return discovery
 
 
+def _is_translated(document_dir: Path) -> bool:
+    """Whether a run finished this document. stats.json is written after the translation,
+    so a document interrupted while being saved does not count."""
+    return all((document_dir / name).is_file() for name in ("translation.txt", "stats.json"))
+
+
 def _print_translation_discovery(settings: Settings, discovery: TranslationDiscovery) -> None:
     """Print the exact workload before any model client or run is created."""
     typer.echo(
@@ -378,11 +384,19 @@ def translate(
     dry_run: bool = typer.Option(False, "--dry-run"),
     skip_evaluation: bool = typer.Option(False, "--skip-evaluation",
                                        help="Write translations without running evaluation."),
+    skip_done: bool = typer.Option(
+        False, "--skip-done",
+        help="With --run-id: translate only the documents this run has not finished. "
+             "Finished documents and their recorded timings are left untouched.",
+    ),
     run_id: str | None = typer.Option(None, "--run-id"),
     continue_on_error: bool = typer.Option(
         False, "--continue-on-error", help="Log a failed document and move on."),
 ) -> None:
     """Translate a source file or dataset using the configured condition."""
+    if skip_done and run_id is None:
+        raise typer.BadParameter("needs --run-id to know which run to continue",
+                                 param_hint="--skip-done")
     from langgraph.checkpoint.sqlite import SqliteSaver
 
     from .pipelines.dag_translate import (
@@ -424,6 +438,16 @@ def translate(
             "selected_folders": len(pairs),
             "skipped_folders": skipped,
         }
+    if skip_done:
+        documents_dir = Path(settings.paths.runs) / run_id / "documents"
+        remaining = [pair for pair in pairs if not _is_translated(documents_dir / pair.doc_id)]
+        typer.echo(f"Already translated in this run: {len(pairs) - len(remaining)}; "
+                   f"remaining: {len(remaining)}")
+        if not remaining:
+            typer.echo("Nothing to do.")
+            return
+        pairs = remaining
+        input_summary["selected_folders"] = len(pairs)
     llm = build_llm(settings, dry_run=dry_run)
     direct = settings.translation.condition == "single_llm_document"
     run = RunDir.create(
@@ -450,27 +474,31 @@ def translate(
         checkpoint_context = (nullcontext(None) if direct else
                               SqliteSaver.from_conn_string(str(checkpoint_path(run))))
         with checkpoint_context as checkpointer:
+            total_docs = len(pairs)
             failed_ids: set[str] = set()
             n_done = 0
-            for pair in pairs:
+            for position, pair in enumerate(pairs, start=1):
                 doc_t0 = time.perf_counter()
+                typer.echo(f"[{position}/{total_docs}] translating {pair.doc_id} ...")
                 try:
                     result = translate_document(pair, settings, llm, checkpointer,
-                                                evaluate=not skip_evaluation and not dry_run)
+                                                evaluate=not skip_evaluation and not dry_run,
+                                                restart_unfinished=skip_done)
                 except Exception as exc:
+                    # Log the failure and move on, so one bad document does not stop the run.
+                    typer.echo(f"[{position}/{total_docs}] FAILED {pair.doc_id}: {type(exc).__name__}")
                     run.log("document_failed", doc_id=pair.doc_id,
                             condition=settings.translation.condition,
                             error_type=type(exc).__name__, error=str(exc))
-                    if not continue_on_error:
+                    if not (continue_on_error or skip_done):
                         raise
                     failed_ids.add(pair.doc_id)
-                    typer.echo(f"FAILED, skipped: {pair.doc_id} "
-                               f"({type(exc).__name__}: {str(exc)[:200]})")
                     typer.echo(f"Progress: {n_done} translated, {len(failed_ids)} failed, "
-                               f"of {len(pairs)}")
+                               f"of {total_docs}")
                     continue
                 write_document_artifacts(run, result, trace)
                 n_done += 1
+                typer.echo(f"[{position}/{total_docs}] done {pair.doc_id}")
                 if result.terminology_evaluation is not None:
                     terminology_scores.append(result.terminology_evaluation)
                 terminology_operational["candidates"] += result.stats.get(
@@ -517,16 +545,19 @@ def translate(
                 )
 
         if failed_ids:
-            typer.echo(f"Failed documents ({len(failed_ids)}): {', '.join(sorted(failed_ids))}")
+            typer.echo(f"Failed documents ({len(failed_ids)}/{total_docs}): "
+                       + ", ".join(sorted(failed_ids)))
             pairs = [p for p in pairs if p.doc_id not in failed_ids]
         evaluation = evaluate_documents(evaluation_documents, settings.evaluation,
                                         skip=skip_evaluation, dry_run=dry_run, llm=llm,
                                         source_lang=settings.langs.source_name,
                                         target_lang=settings.langs.target_name, trace=trace)
         doc_scores, corpus = evaluation.documents, evaluation.corpus
+        # Failed documents have no records.json, so skip them here.
         flagged = [
             {"doc_id": p.doc_id, "seg_id": r["seg_id"], "flag": flag}
             for p in pairs
+            if (run.path / f"documents/{p.doc_id}/records.json").exists()
             for r in run.read_json(f"documents/{p.doc_id}/records.json")
             for flag in r["flags"]
         ]

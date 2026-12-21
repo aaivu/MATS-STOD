@@ -1,0 +1,28 @@
+# Hybrid NER (XLM-R + LLM), TWO entity tables, few-shot prompt, Sinhala to Tamil.
+# Same as ner_table_places_si-ta.yaml except ner.refine: llm and the run name. XLM-R tags each
+# segment; one LLM call per segment then drops noise, fixes spans/types, adds missed names and
+# gives each entity's base form, which is used as a second table lookup.
+run_name: ner_hybrid_si-ta
+langs:
+  source: si
+  target: ta
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v4_few_shot_ner
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+  refine: llm
+paths:
+  runs: experiments/ner_table

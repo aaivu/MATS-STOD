@@ -91,6 +91,14 @@ terminology:
   request_token_limit: 32000
   enforcement: preferred_with_inflection
 
+ner:
+  enabled: false
+  model_path: null           # falls back to $MATS_STOD_NER_MODEL
+  entity_types: [PER, ORG, LOC]
+  min_score: 0.0
+  device: -1                 # -1 = CPU, 0 = first GPU
+  stride: 64
+
 evaluation:
   primary_metric: chrf++
   chrf_enabled: true

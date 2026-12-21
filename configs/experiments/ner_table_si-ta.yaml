@@ -1,0 +1,24 @@
+# NER on, entity table on, few-shot guideline prompt (translate/v4_few_shot_ner), Sinhala to Tamil.
+# Same as ner_fewshot_si-ta.yaml except for the entity table and the output folder.
+# Direction is also passed on the command line (--source si --target ta).
+run_name: ner_table_si-ta
+langs:
+  source: si
+  target: ta
+llm:
+  provider: openai_compat
+  model: gemma4:12b  # Ollama tag served by the Kaggle notebook
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v4_few_shot_ner
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table: data/named_enities/si-ta.json
+paths:
+  runs: experiments/ner_table

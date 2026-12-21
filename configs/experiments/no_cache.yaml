@@ -1,0 +1,5 @@
+# Disable the LLM response cache so every request is a live call (for timing runs).
+# Use as an extra overlay after the experiment config, e.g.
+#   --experiment configs/experiments/ner_fewshot_si-ta.yaml --experiment configs/experiments/no_cache.yaml
+llm:
+  use_cache: false

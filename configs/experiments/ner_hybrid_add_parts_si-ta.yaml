@@ -1,0 +1,28 @@
+# ner_hybrid_add_si-ta.yaml plus component-wise lookup: an ORG/LOC entity not found as a whole
+# gets terms for its parts (checked list of institution words, place names, official phrases).
+# The prompt is v4 with one extra paragraph, shown only when a segment has such parts.
+run_name: ner_hybrid_add_parts_si-ta
+langs:
+  source: si
+  target: ta
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v6_few_shot_ner_parts
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+  refine: add
+  component_table: data/named_enities/components-si-ta.json
+paths:
+  runs: experiments/ner_table
