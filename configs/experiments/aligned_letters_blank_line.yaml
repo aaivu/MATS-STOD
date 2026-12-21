@@ -1,0 +1,5 @@
+segmentation:
+  mode: blank_line
+  input_unit: blank_line
+translation:
+  condition: dag_raw_context

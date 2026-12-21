@@ -18,6 +18,7 @@ import re
 LINEBREAK_TOKEN = "⟦¶⟧"
 
 _TOKEN_WITH_SPACE = re.compile(rf"\s*{re.escape(LINEBREAK_TOKEN)}\s*")
+_BLANK_LINE_SEPARATOR = re.compile(r"([^\S\n]*\n(?:[^\S\n]*\n)+[^\S\n]*)")
 
 
 def mask_linebreaks(text: str) -> str:
@@ -32,3 +33,16 @@ def unmask_linebreaks(text: str) -> str:
     common) is absorbed into the same substitution rather than left behind.
     """
     return _TOKEN_WITH_SPACE.sub("\n", text)
+
+
+def restore_blank_line_separators(source: str, translation: str) -> str:
+    """Restore source separator whitespace when translated blocks align by line count."""
+    if source.count("\n") < 2:
+        return translation
+    source_parts = _BLANK_LINE_SEPARATOR.split(source)
+    target_parts = _BLANK_LINE_SEPARATOR.split(translation)
+    if ([part.count("\n") for part in source_parts]
+            != [part.count("\n") for part in target_parts]):
+        return translation
+    target_parts[1::2] = source_parts[1::2]
+    return "".join(target_parts)

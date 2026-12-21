@@ -17,7 +17,10 @@ def normalize_term(value: str) -> str:
 
 
 class GlossaryStore:
-    def __init__(self, data: GlossaryData, content_hash: str, path: Path | None = None) -> None:
+    def __init__(
+        self, data: GlossaryData, content_hash: str, path: Path | None = None,
+        *, skip_ambiguous: bool = False,
+    ) -> None:
         self.data = data
         self.content_hash = content_hash
         self.path = path
@@ -26,6 +29,7 @@ class GlossaryStore:
             "si": {},
             "ta": {},
         }
+        self.ambiguous_keys: dict[str, set[str]] = {"si": set(), "ta": set()}
         for entry in data.entries:
             for lang, localized in entry.terms.items():
                 for kind, forms in (
@@ -34,12 +38,18 @@ class GlossaryStore:
                 ):
                     for form in forms:
                         key = normalize_term(form)
+                        if key in self.ambiguous_keys[lang]:
+                            continue
                         existing = self._index[lang].get(key)
                         if existing is not None:
                             if existing[0].id == entry.id:
                                 raise ValueError(
                                     f"duplicate glossary key {form!r} in {entry.id} for {lang}"
                                 )
+                            if skip_ambiguous:
+                                self.ambiguous_keys[lang].add(key)
+                                del self._index[lang][key]
+                                continue
                             raise ValueError(
                                 f"ambiguous glossary key {form!r} for {lang}: "
                                 f"{existing[0].id} and {entry.id}"
@@ -47,7 +57,7 @@ class GlossaryStore:
                         self._index[lang][key] = (entry, kind, form)
 
     @classmethod
-    def load(cls, path: str | Path) -> GlossaryStore:
+    def load(cls, path: str | Path, *, skip_ambiguous: bool = False) -> GlossaryStore:
         resolved = Path(path)
         if not resolved.is_absolute():
             resolved = REPO_ROOT / resolved
@@ -57,11 +67,13 @@ class GlossaryStore:
             payload = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"invalid glossary JSON at {resolved}: {exc}") from exc
-        return cls(GlossaryData.model_validate(payload), hashlib.sha256(raw).hexdigest(), resolved)
+        return cls(GlossaryData.model_validate(payload), hashlib.sha256(raw).hexdigest(), resolved,
+                   skip_ambiguous=skip_ambiguous)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> GlossaryStore:
-        return cls.load(settings.terminology.glossary_path)
+        return cls.load(settings.terminology.glossary_path,
+                        skip_ambiguous=settings.terminology.skip_ambiguous)
 
     def lookup(
         self,
@@ -104,6 +116,10 @@ class GlossaryStore:
                 ("alias", localized.aliases),
             ):
                 for form in forms:
+                    if self.ambiguous_keys[source_lang] and (
+                        normalize_term(form) in self.ambiguous_keys[source_lang]
+                    ):
+                        continue
                     needle = unicodedata.normalize("NFC", form)
                     start = 0
                     while needle and (at := text.find(needle, start)) >= 0:

@@ -71,6 +71,12 @@ class RunDir:
             previous = yaml.safe_load(config_path.read_text(encoding="utf-8"))
             if isinstance(previous, dict) and isinstance(previous.get("segmentation"), dict):
                 previous["segmentation"].setdefault("input_unit", "auto")
+                previous["segmentation"].setdefault("mode", "graft")
+            if isinstance(previous, dict) and isinstance(previous.get("terminology"), dict):
+                previous["terminology"].setdefault("use_in_raw_context", False)
+                previous["terminology"].setdefault("skip_ambiguous", False)
+            if isinstance(previous, dict) and isinstance(previous.get("llm"), dict):
+                previous["llm"].setdefault("openai_disable_thinking", False)
             if previous != settings.model_dump(mode="json"):
                 raise RunConfigurationError(
                     "Run configuration differs from config_used.yaml. Use a fresh --run-id; "
@@ -85,6 +91,8 @@ class RunDir:
                 "created_utc": datetime.now(UTC).isoformat(),
                 "git_commit": _git_commit(),
                 "direction": settings.langs.direction,
+                "segmentation_mode": settings.segmentation.mode,
+                "translation_condition": settings.translation.condition,
                 "dry_run": dry_run,
                 "env": {
                     "GOOGLE_CLOUD_PROJECT": os.environ.get("GOOGLE_CLOUD_PROJECT"),

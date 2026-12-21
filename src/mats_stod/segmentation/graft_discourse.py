@@ -80,6 +80,7 @@ class GraftDiscourseSegmenter(Segmenter):
         unparsed = 0
         forced_by_cap = 0
         yes_count = 0
+        merge_decisions = []
 
         for group in groups:
             i = 0
@@ -106,6 +107,12 @@ class GraftDiscourseSegmenter(Segmenter):
                         (start, current[-1].span.char_end),
                         (candidate.span.char_start, candidate.span.char_end),
                     )
+                    merge_decisions.append({
+                        "discourse_span": [start, current[-1].span.char_end],
+                        "candidate_span": [candidate.span.char_start, candidate.span.char_end],
+                        "decision": "yes" if decision else "no" if ok else "unparsed",
+                        "cached": was_cached,
+                    })
                     calls += 1
                     cache_hits += int(was_cached)
                     if not ok:
@@ -131,6 +138,7 @@ class GraftDiscourseSegmenter(Segmenter):
                 "llm_cache_hits": cache_hits,
                 "decisions_yes": yes_count,
                 "decisions_unparsed": unparsed,
+                "merge_decisions": merge_decisions,
                 "boundaries_forced_by_cap": forced_by_cap,
                 "prompt_version": self.seg_settings.prompt_version,
                 "layout_detected": bool(document.metadata.get("layout_detected")),

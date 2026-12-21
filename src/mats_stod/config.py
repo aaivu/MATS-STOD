@@ -57,6 +57,7 @@ class LLMSettings(BaseModel):
     #: max_output_tokens. None leaves the model's default; 0 disables it.
     #: Call sites may override per call.
     thinking_budget: int | None = None
+    openai_disable_thinking: bool = False
     cache_path: str = ".cache/llm_cache.sqlite"
     use_cache: bool = True
     # Vertex specifics; values normally come from the environment, these are
@@ -96,6 +97,7 @@ class SentenceSplitSettings(BaseModel):
 
 
 class SegmentationSettings(BaseModel):
+    mode: Literal["graft", "blank_line"] = "graft"
     input_unit: Literal["auto", "sentence", "blank_line"] = "auto"
     min_segment_chars: int = 40
     max_segment_chars: int = 1200
@@ -123,7 +125,9 @@ class SegmentationSettings(BaseModel):
 
     @property
     def effective_input_unit(self) -> Literal["sentence", "blank_line"]:
-        return "blank_line" if self.input_unit == "blank_line" else "sentence"
+        if self.mode == "blank_line" or self.input_unit == "blank_line":
+            return "blank_line"
+        return "sentence"
 
 
 class GraphSettings(BaseModel):
@@ -205,6 +209,8 @@ class MemorySettings(BaseModel):
 
 class TerminologySettings(BaseModel):
     enabled: bool = True
+    use_in_raw_context: bool = False
+    skip_ambiguous: bool = False
     method: Literal["llm_exact", "python_scan", "llm_lookup_form", "hybrid"] = "hybrid"
     glossary_path: str = "data/glossaries/imported.si-ta.json"
     prompt_version: str = "terminology_v1"
@@ -285,6 +291,15 @@ class Settings(BaseModel):
     terminology: TerminologySettings = Field(default_factory=TerminologySettings)
     evaluation: EvaluationSettings = Field(default_factory=EvaluationSettings)
     paths: PathSettings = Field(default_factory=PathSettings)
+
+    @model_validator(mode="after")
+    def validate_segmentation_mode(self) -> Settings:
+        if self.segmentation.mode == "blank_line":
+            if self.translation.condition == "single_llm_document":
+                raise ValueError("Strict blank-line mode requires graph translation")
+            if self.segmentation.input_unit == "sentence":
+                raise ValueError("Strict blank-line mode requires input_unit auto or blank_line")
+        return self
 
     def to_yaml(self) -> str:
         return yaml.safe_dump(self.model_dump(mode="json"), sort_keys=True, allow_unicode=True)

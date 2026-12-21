@@ -1,0 +1,5 @@
+segmentation:
+  mode: graft
+  input_unit: blank_line
+translation:
+  condition: dag_raw_context

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from pydantic import ValidationError
 
 from .config import Settings, load_settings
 from .evaluation.inputs import directory_inputs, saved_run_inputs
@@ -69,7 +70,11 @@ def _settings(
         overrides.setdefault("llm", {})["model"] = model
     if provider:
         overrides.setdefault("llm", {})["provider"] = provider
-    return load_settings(config, overlays=list(experiment or []), overrides=overrides)
+    try:
+        return load_settings(config, overlays=list(experiment or []), overrides=overrides)
+    except ValidationError as exc:
+        message = "; ".join(error["msg"] for error in exc.errors())
+        raise typer.BadParameter(message, param_hint="--config / --experiment") from exc
 
 
 def _load_docs(
@@ -384,6 +389,7 @@ def translate(
     from .pipelines.dag_translate import (
         checkpoint_path,
         translate_document,
+        uses_terminology,
         write_document_artifacts,
     )
 
@@ -508,10 +514,7 @@ def translate(
             for r in run.read_json(f"documents/{p.doc_id}/records.json")
             for flag in r["flags"]
         ]
-        terminology_active = (
-            settings.translation.condition in {"graft_baseline", "single_llm_document"}
-            and settings.terminology.enabled
-        )
+        terminology_active = uses_terminology(settings)
         write_report(
             run,
             settings,

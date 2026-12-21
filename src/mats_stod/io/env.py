@@ -26,6 +26,7 @@ ALLOWED = (
     "GOOGLE_API_KEY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OPENAI_MODEL",
     "LLM_API_KEY",
 )
 

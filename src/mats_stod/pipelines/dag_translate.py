@@ -37,6 +37,7 @@ from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
 from ..translation.context import ContextBlock, build_dag_context
+from ..translation.linebreaks import restore_blank_line_separators
 from ..translation.memory import MemoryAgent, MemoryRecord, merge_memories
 from ..translation.translator import Translator
 from .graph_pipeline import build_document_graph
@@ -46,6 +47,12 @@ STRATEGY_NAME = "dag_raw_context"
 
 def strategy_name(settings: Settings) -> str:
     return settings.translation.condition
+
+
+def uses_terminology(settings: Settings) -> bool:
+    return settings.terminology.enabled and (
+        settings.translation.condition != STRATEGY_NAME or settings.terminology.use_in_raw_context
+    )
 
 
 class _TranslationState(TypedDict):
@@ -211,6 +218,7 @@ def _make_node(
     segments_by_id: dict[str, Segment],
     settings: Settings,
     translator: Translator,
+    terminology_agent: TerminologyAgent | None = None,
 ):
     def node(state: _TranslationState) -> dict[str, Any]:
         records = {sid: TranslationRecord.model_validate(r) for sid, r in state["records"].items()}
@@ -218,8 +226,15 @@ def _make_node(
         if missing:
             raise RuntimeError(f"Cannot translate {seg_id}: missing dependency records {missing}")
         context = build_dag_context(context_ids, segments_by_id, records, settings)
-        record = translator.translate_segment(segments_by_id[seg_id], context, STRATEGY_NAME)
-        return {"records": {seg_id: record.model_dump(mode="json")}}
+        segment = segments_by_id[seg_id]
+        if terminology_agent is None:
+            record = translator.translate_segment(segment, context, STRATEGY_NAME)
+            return {"records": {seg_id: record.model_dump(mode="json")}}
+        terminology = terminology_agent.extract(segment)
+        record = translator.translate_segment(segment, context, STRATEGY_NAME, terminology)
+        update = {"records": {seg_id: record.model_dump(mode="json")},
+                  "terminology": {seg_id: terminology.model_dump(mode="json")}}
+        return update
 
     return node
 
@@ -229,6 +244,7 @@ def _build_graph_app(
     segments_by_id: dict[str, Segment],
     settings: Settings,
     translator: Translator,
+    terminology_agent: TerminologyAgent | None = None,
 ):
     """A LangGraph StateGraph with one node per segment, wired from `graph`'s edges."""
     builder = StateGraph(_TranslationState)
@@ -237,7 +253,8 @@ def _build_graph_app(
 
     for seg_id, parent_ids in parents_of.items():
         context_ids = graph.ancestors(seg_id, settings.translation.dag_context_depth)
-        node = _make_node(seg_id, parent_ids, context_ids, segments_by_id, settings, translator)
+        node = _make_node(seg_id, parent_ids, context_ids, segments_by_id, settings, translator,
+                          terminology_agent)
         builder.add_node(seg_id, node)
 
     for seg_id, parent_ids in parents_of.items():
@@ -338,7 +355,7 @@ def _reassemble(source_text: str, ordered: list[Segment], records: list[Translat
     for i, (seg, rec) in enumerate(zip(ordered, records, strict=True)):
         if i > 0:
             parts.append(source_text[ordered[i - 1].char_end : seg.char_start])
-        parts.append(rec.target_text)
+        parts.append(restore_blank_line_separators(seg.text, rec.target_text))
     return "".join(parts)
 
 
@@ -364,9 +381,7 @@ def translate_document(
         return translate_whole_document(pair, settings, llm, evaluate=evaluate)
     if checkpointer is None:
         raise ValueError("Graph translation requires a checkpointer")
-    terminology_active = (
-        settings.translation.condition == "graft_baseline" and settings.terminology.enabled
-    )
+    terminology_active = uses_terminology(settings)
     glossary = _load_document_glossary(pair, settings, llm, active=terminology_active)
     if llm.trace is not None and settings.translation.condition == "dag_raw_context":
         llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
@@ -381,6 +396,13 @@ def translate_document(
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
     checkpoint_settings = settings.model_dump(mode="json")
+    if settings.segmentation.mode == "graft":
+        del checkpoint_settings["segmentation"]["mode"]
+    if not settings.llm.openai_disable_thinking:
+        del checkpoint_settings["llm"]["openai_disable_thinking"]
+    for flag in ("use_in_raw_context", "skip_ambiguous"):
+        if not checkpoint_settings["terminology"][flag]:
+            del checkpoint_settings["terminology"][flag]
     if settings.segmentation.effective_input_unit == "sentence":
         # Sentence mode has the same execution contract as pre-section runs.
         del checkpoint_settings["segmentation"]["input_unit"]
@@ -462,11 +484,12 @@ def translate_document(
                     llm.trace.reuse_stage(stage, pair.doc_id, segment.seg_id)
 
     segments_by_id = {s.seg_id: s for s in ordered}
-    translator = Translator(settings, llm)
     if settings.translation.condition == "graft_baseline":
         builder = _build_memory_app(doc.graph, settings, llm, glossary)
     else:
-        builder = _build_graph_app(doc.graph, segments_by_id, settings, translator)
+        translator = Translator(settings, llm, glossary)
+        agent = TerminologyAgent(settings, llm, glossary) if glossary is not None else None
+        builder = _build_graph_app(doc.graph, segments_by_id, settings, translator, agent)
     app = builder.compile(checkpointer=checkpointer)
 
     config = {

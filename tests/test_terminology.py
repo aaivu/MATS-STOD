@@ -16,7 +16,7 @@ from mats_stod.pipelines import dag_translate
 from mats_stod.schemas import DiscourseGraph, Edge, Segment
 from mats_stod.terminology import GlossaryStore, TerminologyAgent, TerminologyExtractionError
 from mats_stod.terminology.glossary import normalize_term
-from mats_stod.terminology.models import TerminologyRecord
+from mats_stod.terminology.models import GlossaryData, TerminologyRecord
 from mats_stod.translation.context import ContextBlock
 from mats_stod.translation.translator import Translator
 
@@ -460,3 +460,33 @@ def test_raw_context_overlay_disables_terminology():
     settings = load_settings(overlays=["configs/experiments/raw_context.yaml"])
     assert settings.translation.condition == "dag_raw_context"
     assert settings.terminology.enabled is False
+
+
+def test_raw_context_passes_unambiguous_glossary_matches_into_translation(settings):
+    source_graph = graph()
+    first, second = (segment.text for segment in source_graph.segments)
+    glossary = GlossaryStore(GlossaryData.model_validate({
+        "version": "test", "domain": "government", "entries": [
+            {"id": entry_id, "definition": "synthetic term", "terms": {
+                "si": {"preferred": source}, "ta": {"preferred": target},
+            }}
+            for entry_id, source, target in (
+                ("one", first, "நிதி அமைச்சு"),
+                ("two", second, "அங்கீகரிக்கப்பட்ட கொடுப்பனவு"),
+                ("three", second, "ஒப்புதல் பெற்ற படி"),
+            )
+        ],
+    }), "glossary-hash", skip_ambiguous=True)
+    assert not dag_translate.uses_terminology(settings)
+    settings.terminology.use_in_raw_context = True
+    settings.terminology.method = "python_scan"
+    assert dag_translate.uses_terminology(settings)
+    llm = build_llm(settings, provider=EchoLLM())
+    app = dag_translate._build_graph_app(
+        source_graph, {seg.seg_id: seg for seg in source_graph.segments}, settings,
+        Translator(settings, llm, glossary), TerminologyAgent(settings, llm, glossary),
+    ).compile()
+    result = app.invoke({"records": {}, "terminology": {}})
+    assert result["records"]["s0"]["metadata"]["terminology_entry_ids"] == ["one"]
+    assert "நிதி அமைச்சு" in result["records"]["s0"]["metadata"]["prompt"]
+    assert result["terminology"]["s1"]["matches"] == []

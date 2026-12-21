@@ -190,6 +190,8 @@ class WorkflowTrace:
 def trace_workflow(
     run: RunDir, llm: CachedLLM | None, command: str, **selection: Any,
 ) -> Iterator[WorkflowTrace]:
+    selection.setdefault("segmentation_mode", run.settings.segmentation.mode)
+    selection.setdefault("translation_condition", run.settings.translation.condition)
     trace = WorkflowTrace(run, command, **selection)
     previous_trace = llm.trace if llm is not None else None
     if llm is not None:

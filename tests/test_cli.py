@@ -57,7 +57,10 @@ def test_translate_selects_specific_document(workspace, tmp_path):
     assert sorted(path.name for path in documents.iterdir()) == ["notice_02"]
 
 
-def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["default", "graft", "blank_line"])
+def test_standalone_letter_uses_sections_for_graph_translation(
+    workspace, tmp_path, monkeypatch, mode,
+):
     from collections import Counter
 
     from mats_stod import cli
@@ -75,12 +78,24 @@ def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_pa
     source = "".join(section + gap for section, gap in zip(sections, [*gaps, ""], strict=True))
     letter = tmp_path / "Letter (S).txt"
     letter.write_bytes(source.replace("\n", "\r\n").encode("utf-8"))
+    options = []
+    if mode != "default":
+        depth = tmp_path / "direct context.yaml"
+        depth.write_text("translation: {dag_context_depth: 1}\n")
+        options = ["--experiment", f"configs/experiments/aligned_letters_{mode}.yaml",
+                   "--experiment", str(depth)]
+    expected = [sections[0] + gaps[0] + sections[1], *sections[2:]] if mode == "graft" else sections
+    approved_destination = expected[2]
 
     echo = EchoLLM()
 
     def respond(messages, params):
         prompt = messages[-1].content
-        if "Discourse 1: Sender\n" in prompt and "Discourse 2: Subject.\n" in prompt:
+        if (mode == "graft" and "Current discourse: Sender\n" in prompt
+                and "Next sentence: Recipient\n" in prompt):
+            return "yes"
+        if ("Discourse 1: Sender\n" in prompt
+                and f"Discourse 2: {approved_destination}\n" in prompt):
             return "yes"
         return echo.complete(messages, **params).text
 
@@ -91,38 +106,68 @@ def test_standalone_letter_uses_sections_for_graph_translation(workspace, tmp_pa
     monkeypatch.setattr(cli, "build_llm", scripted_llm)
     for command in ("segment", "build-graph", "translate"):
         run(command, "--input", str(letter), "--config", str(workspace),
-            "--source", "si", "--target", "ta", "--run-id", command)
+            "--source", "si", "--target", "ta", "--run-id", command, *options)
         run_dir = tmp_path / "runs" / command
         trace = json.loads((run_dir / "workflow_trace.json").read_text())
         invocation, = trace["invocations"]
         assert invocation["input_file"] == str(letter.resolve())
         assert invocation["segmentation_input_unit"] == "blank_line"
+        expected_mode = "blank_line" if mode == "blank_line" else "graft"
+        assert invocation["segmentation_mode"] == expected_mode
         calls = Counter(call["purpose"] for call in trace["prompt_calls"])
-        assert calls["segmentation"] == 4
+        assert calls["segmentation"] == (0 if mode == "blank_line" else 4)
+        if mode == "graft":
+            segmentation, = [s for s in trace["stages"] if s["stage"] == "segmentation"]
+            decisions = [item["decision"] for item in segmentation["stats"]["merge_decisions"]]
+            assert decisions == ["yes", "no", "no", "no"]
         document = run_dir / "documents" / "Letter_S"
         if command == "segment":
             segments = json.loads((document / "segments.json").read_text())
         else:
             graph = json.loads((document / "graph.json").read_text())
             segments = graph["segments"]
-            assert calls["edge_inference"] == 6
+            assert calls["edge_inference"] == (3 if mode == "graft" else 6)
             assert Counter(edge["type"] for edge in graph["edges"]) == {
-                "continuation": 4, "graft_dependency": 1,
+                "continuation": len(expected) - 1, "graft_dependency": 1,
             }
             assert (document / "graph.graphml").is_file()
             assert "Letter_S_s0000 -->|graft_dependency| Letter_S_s0002" in (
                 document / "graph.mmd"
             ).read_text()
-        assert [s["text"] for s in segments] == sections
+        assert [s["text"] for s in segments] == expected
         assert all(source[s["char_start"]:s["char_end"]] == s["text"] for s in segments)
 
     records = json.loads((document / "records.json").read_text())
     assert records[2]["context_seg_ids"] == [segments[0]["seg_id"], segments[1]["seg_id"]]
-    assert calls["memory_extraction"] == 5
+    assert calls["memory_extraction"] == (5 if mode == "default" else 0)
+    if mode != "default":
+        assert "[0] source: Sender\n" in records[2]["metadata"]["prompt"]
+        assert "[0] translation: Sender\n" in records[2]["metadata"]["prompt"]
     assert (document / "translation.txt").read_text() == source + "\n"
     summary = json.loads((run_dir / "results.json").read_text())["input_summary"]
     assert summary["source_only_documents"] == 1
     assert summary["evaluated_documents"] == 0
+
+
+def test_strict_blank_line_rejects_whole_document_mode(workspace, tmp_path, monkeypatch):
+    from mats_stod import cli
+
+    def unexpected_provider(*args, **kwargs):
+        pytest.fail("configuration validation must run before building a provider")
+
+    monkeypatch.setattr(cli, "build_llm", unexpected_provider)
+    source = tmp_path / "One letter.txt"
+    source.write_text("One letter.", encoding="utf-8")
+    result = runner.invoke(app, [
+        "translate", "--input", str(source), "--config", str(workspace),
+        "--experiment", "configs/experiments/aligned_letters_blank_line.yaml",
+        "--experiment", "configs/experiments/single_llm_document.yaml",
+        "--source", "si", "--target", "ta",
+    ])
+    assert result.exit_code != 0
+    text = " ".join(result.output.replace("│", " ").split())
+    assert "Strict blank-line mode requires graph translation" in text
+    assert not (tmp_path / "runs").exists()
 
 
 def test_standalone_input_validation_precedes_run_creation(workspace, tmp_path):

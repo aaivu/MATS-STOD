@@ -1,8 +1,6 @@
 """Segmenter interface and shared helpers.
 
-Kept as an interface, not a registry: GRAFT is the only segmenter for now, but
-a future comparison method implements this ABC rather than being wired in ad
-hoc.
+The pipeline uses this interface for GRAFT and strict blank-line segmentation.
 """
 
 from __future__ import annotations

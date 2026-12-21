@@ -705,6 +705,93 @@ invocation. Use the same corpus, model, and cached graph decisions with distinct
 run IDs. Verify exported graph equality when isolating memory's effect; the
 prior raw overlay also changes segmentation limits and parent pruning.
 
+## Translate arranged letters in both directions
+
+Put the Sinhala letters in `data/parallel/Sinhala_Arranged` and their Tamil
+references in `data/parallel/Tamil_Arranged`. Files are paired by the number in
+their names, such as `Letters(s)_1007_arranged.txt` and
+`Letters(T)_1007_arranged.txt`. The `_arranged` suffix is optional.
+
+With the university SSH tunnel running, set the server address and key in
+`.env`. The model ID defaults to the one in `configs/server.yaml`. Set
+`OPENAI_MODEL` in `.env` if your server uses a different ID. From the project
+root, with the `openai` and `comet` Python extras and Node.js available, run:
+
+```bash
+uv run --no-sync python scripts/run_arranged_letters.py
+```
+
+The script translates up to 100 pairs, one document and direction at a time.
+Use `--letter-id 1007` to test one pair. Each run starts from blank lines,
+builds dependency links between sections, and translates each section with
+context from the linked sections using `translate/v1`. Terminology is disabled
+for this workflow. Human references are used for scoring after translation.
+
+The Excel workbook is `outputs/arranged-government/translation_results.xlsx`.
+Its single sheet contains the document ID, translation direction, BLEU,
+chrF++, and xCOMET-lite, followed by per-direction and overall averages. The
+exporter uses the Codex bundled `@oai/artifact-tool` module. If installed elsewhere,
+set `MATS_STOD_NODE_ROOT` to the directory containing its `node_modules`.
+Per-run files are saved under `runs/arranged-government-v1-no-terminology/`.
+Rerun the same command to continue or retry incomplete rows.
+
+### Compare GRAFT merging with strict blank-line segmentation
+
+- **Approach A**, `aligned_letters_graft.yaml`, starts with blank-line blocks.
+  GRAFT asks the model whether each next block belongs in the current segment.
+- **Approach B**, `aligned_letters_blank_line.yaml`, keeps one segment per
+  nonempty block. A blank or whitespace-only line separates blocks. A single
+  line break within a block stays in the text. This stage runs locally with
+  zero segmentation model calls.
+
+Both approaches use the existing GRAFT edge agent and `dag_raw_context`
+translation. A standalone input needs only the source file. Choose either
+approach below and use `segment` to inspect the segments, `build-graph` to
+inspect the graph, or `translate` to run the complete workflow.
+
+```bash
+letter='data/parallel/Sinhala_Arranged/Letters(s)_1000_arranged.txt'
+approach=configs/experiments/aligned_letters_blank_line.yaml
+# For Approach A use configs/experiments/aligned_letters_graft.yaml.
+for stage in segment build-graph translate; do
+  uv run --no-sync mats-stod "$stage" --config configs/server.yaml \
+    --experiment configs/experiments/arranged_government_graph.yaml \
+    --experiment "$approach" --input "$letter" --source si --target ta
+done
+```
+
+To score Approach B against the 10 saved Approach A letter pairs with
+terminology disabled in both directions, keep the university SSH tunnel open
+and run:
+
+```bash
+uv run --no-sync python scripts/run_arranged_letters.py --limit 10 \
+  --experiment configs/experiments/aligned_letters_blank_line.yaml \
+  --compare-baseline runs/arranged-government-v1-no-terminology \
+  --batch runs/arranged-government-blank-line-no-terminology \
+  --output outputs/arranged-government/segmentation_comparison_no_terminology.xlsx
+```
+
+The batch checks the baseline configuration and hashes of each source,
+reference, and glossary. The workbook has one tab per direction with the
+document ID and the two sets of scores side by side, followed by a final tab
+with the mean scores. Each strict run saves its own `segments.json`,
+`graph.json`, `translation.txt`, `results.json`, and `workflow_trace.json`
+under the strict run directory. The trace includes model request
+purposes, cache hits, and elapsed times. Source-only CLI runs leave
+reference-based scores unavailable.
+
+Reassembly copies the source separator between segments. For a merged segment,
+it also restores source blank-line whitespace when the translated blocks have
+matching line counts. The original run artifacts retain their saved text.
+
+The graph automatically links neighbors. With five segments and the default
+unbounded graph, the edge agent checks six other pairs. To isolate the effect
+of extra dependency links, run the same segmentation twice with separate run
+IDs. In one run, add a final experiment overlay containing
+`graph: {max_pair_distance: 1}`. The other uses the original graph settings.
+Include the same model, glossary, prompts, and references in both runs.
+
 ## Segmentation
 
 `GraftDiscourseSegmenter` starts a discourse with one candidate unit and grows

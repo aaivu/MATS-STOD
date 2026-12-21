@@ -55,6 +55,12 @@ class CachedLLM:
             return nullcontext({})
         return self.trace.stage(name, **context)
 
+    def _cache_key(
+        self, messages: list[Message], schema: dict[str, Any] | None, params: dict[str, Any],
+    ) -> str:
+        namespace = getattr(self.provider, "cache_namespace", self.provider.provider)
+        return cache_key(namespace, self.model, messages, schema, params)
+
     def complete(
         self,
         messages: list[Message],
@@ -78,7 +84,7 @@ class CachedLLM:
         response: LLMResponse | None = None
         error: BaseException | None = None
         try:
-            key = cache_key(self.provider.provider, self.provider.model, messages, schema, params)
+            key = self._cache_key(messages, schema, params)
             if self.cache is not None:
                 response = self.cache.get(key)
                 if response is not None:
@@ -147,7 +153,7 @@ class CachedLLM:
         """
         if self.cache is None:
             return False
-        key = cache_key(self.provider.provider, self.provider.model, messages, schema, params)
+        key = self._cache_key(messages, schema, params)
         return self.cache.get(key) is not None
 
     def discard_invalid(
@@ -155,6 +161,4 @@ class CachedLLM:
     ) -> None:
         """Do not let a schema-invalid cached response prevent checkpoint recovery."""
         if self.cache is not None:
-            self.cache.discard(cache_key(
-                self.provider.provider, self.provider.model, messages, schema, params,
-            ))
+            self.cache.discard(self._cache_key(messages, schema, params))

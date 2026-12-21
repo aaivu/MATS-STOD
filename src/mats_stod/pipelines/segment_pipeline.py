@@ -24,6 +24,7 @@ from ..io.runs import RunDir
 from ..llm.client import CachedLLM
 from ..parsing.plaintext import PlainTextParser
 from ..schemas import DiscourseGraph, Document, Segment
+from ..segmentation.blank_line import BlankLineSegmenter
 from ..segmentation.graft_discourse import GraftDiscourseSegmenter
 
 
@@ -48,7 +49,9 @@ def segment_document(
         audit.update(n_blocks=len(document.blocks), source_chars=len(document.raw_text))
 
     with llm.audit_stage("segmentation", doc_id=pair.doc_id) as audit:
-        result = GraftDiscourseSegmenter(settings, llm).segment(document)
+        segmenter = (BlankLineSegmenter() if settings.segmentation.mode == "blank_line"
+                     else GraftDiscourseSegmenter(settings, llm))
+        result = segmenter.segment(document)
         graph = DiscourseGraph(doc_id=document.doc_id, segments=result.segments)
         graph.validate_graph(
             raw_text=document.raw_text, allowed_edge_types=settings.graph.edge_types,

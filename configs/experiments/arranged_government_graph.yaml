@@ -1,0 +1,18 @@
+run_name: arranged_government_v1_no_terminology
+segmentation:
+  input_unit: blank_line
+  decision_max_tokens: 128
+translation:
+  condition: dag_raw_context
+  prompt_version: translate/v1
+  dag_context_depth: 1
+terminology:
+  enabled: false
+graph:
+  max_parents: 0
+  decision_max_tokens: 128
+llm:
+  use_cache: true
+  openai_disable_thinking: true
+evaluation:
+  xcomet_enabled: true

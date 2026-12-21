@@ -89,6 +89,7 @@ def requirements(settings: EvaluationSettings) -> list[str]:
 
 def _learned(
     name: str, docs: list[EvaluationDocument], settings: EvaluationSettings,
+    *, xcomet_metric: XCometMetric | None = None,
 ) -> MetricResult:
     sources = [d.source for d in docs]
     hyps = [d.hypothesis for d in docs]
@@ -96,8 +97,10 @@ def _learned(
     if name == "comet":
         metric = CometMetric(settings.comet_model, settings.comet_batch_size, settings.comet_gpus)
         return MetricResult(score_documents(metric, sources, hyps, refs))
-    metric = XCometMetric(settings.xcomet_model, settings.xcomet_batch_size,
-                         settings.xcomet_gpus, settings.xcomet_lite_repo)
+    metric = xcomet_metric or XCometMetric(
+        settings.xcomet_model, settings.xcomet_batch_size,
+        settings.xcomet_gpus, settings.xcomet_lite_repo,
+    )
     results = score_documents_xcomet(metric, sources, hyps, refs)
     return MetricResult([score for score, _ in results], [spans for _, spans in results])
 
@@ -107,6 +110,7 @@ def evaluate_documents(
     skip: bool = False, dry_run: bool = False, llm: CachedLLM | None = None,
     source_lang: str = "source language", target_lang: str = "target language",
     trace: WorkflowTrace | None = None,
+    xcomet_metric: XCometMetric | None = None,
 ) -> EvaluationResult:
     """Evaluate enabled metrics independently; retain successful scores on failure."""
     if len({d.doc_id for d in documents}) != len(documents):
@@ -223,7 +227,11 @@ def evaluate_documents(
                     setattr(doc, name, score)
                 setattr(result.corpus, name, getattr(corpus, name))
             else:
-                learned = _learned(name, eligible, settings)
+                learned = (
+                    _learned(name, eligible, settings, xcomet_metric=xcomet_metric)
+                    if name == "xcomet" and xcomet_metric is not None
+                    else _learned(name, eligible, settings)
+                )
                 if len(learned.scores) != len(eligible) or any(
                     not math.isfinite(score) for score in learned.scores
                 ):

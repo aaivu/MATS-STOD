@@ -38,6 +38,9 @@ class OpenAICompatClient(LLMClient):
         )
         self.settings = settings
         self.model = settings.model
+        self.cache_namespace = (
+            f"{self.provider}/thinking-off" if settings.openai_disable_thinking else self.provider
+        )
 
     def complete(
         self,
@@ -53,6 +56,9 @@ class OpenAICompatClient(LLMClient):
         }
         if schema is not None:
             kwargs["response_format"] = {"type": "json_object"}
+        if self.settings.openai_disable_thinking:
+            kwargs["reasoning_effort"] = "none"
+            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         if params.get("stop"):
             kwargs["stop"] = list(params["stop"])
         # Mirrors Gemini's thinking_budget convention (None = model default,
