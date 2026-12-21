@@ -39,13 +39,14 @@ from openpyxl.utils import get_column_letter
 from sacrebleu.metrics import BLEU, CHRF
 
 PURPOSES = [("segmentation", "LLM segmentation (s)"), ("edge_inference", "LLM edge decisions (s)"),
-            ("translation", "LLM translation (s)"), ("memory_extraction", "LLM memory extraction (s)")]
+            ("translation", "LLM translation (s)"), ("memory_extraction", "LLM memory extraction (s)"),
+            ("ner_refinement", "LLM NER refinement (s)")]
 
 HEADERS = (["Document ID", "Source", "Reference", "Translation", "BLEU", "chrF++",
             "NER tagging (s)", "NER lookup (s)", "entities", "found in table(s)"]
            + [label for _, label in PURPOSES]
            + ["LLM calls", "cache hits", "input tokens", "output tokens", "Total per document (s)"])
-WIDTHS = [18, 45, 45, 45, 8, 9, 11, 11, 9, 22, 12, 12, 12, 12, 9, 9, 11, 11, 13]
+WIDTHS = [18, 45, 45, 45, 8, 9, 11, 11, 9, 22, 12, 12, 12, 12, 12, 9, 9, 11, 11, 13]
 
 
 def read_json(path: Path):

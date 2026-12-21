@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import csv
 import json
+import time
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
+from .models import NerRecord
+from .normalize import clean, stem
 from .tagger import NerModelError
 
 #: Punctuation the tagger often includes at the end of an entity, e.g. "රාජගිරිය."
@@ -53,6 +56,77 @@ class EntityIndex:
             if not key or key not in self.terms:
                 return None
         return self.terms[key], self.sources[key]
+
+
+class StemEntityIndex:
+    """Morphology-aware fallback for entities with no exact table match (E6).
+
+    Entity and table keys are compared after stemming every word (`normalize.stem`), so a
+    case-marked entity such as "...ලේකම් කාර්යාලයේ" finds the key "...ලේකම් කාර්යාලය".
+    Per table, a stem that belongs to keys with different terms is refused; the first table
+    that has the stem decides. Person names and short one-word stems are not looked up:
+    those are where stemming makes different names collide.
+    """
+
+    #: Shortest stem (characters) accepted for a one-word entity.
+    MIN_SINGLE_WORD_STEM = 4
+    SKIP_LABELS = frozenset({"PER"})
+
+    def __init__(self, tables: list[tuple[str, dict[str, str]]], lang: str) -> None:
+        self.lang = lang
+        self.tables: list[tuple[str, dict[str, set[str]]]] = []
+        for name, table in tables:
+            terms: dict[str, set[str]] = {}
+            for key, term in table.items():
+                stemmed = self.key(key, case_endings=False)
+                if stemmed:
+                    terms.setdefault(stemmed, set()).add(term)
+            self.tables.append((name, terms))
+
+    def key(self, text: str, case_endings: bool = True) -> str:
+        """Stems of the words. Table keys are dictionary forms: only their final vowel sign or
+        definiteness marker is removed, never a case ending."""
+        return " ".join(stem(w, self.lang, case_endings) for w in clean(text).split())
+
+    def lookup(self, text: str, label: str) -> tuple[str, str] | None:
+        """(term, table name), or None when skipped, not found or ambiguous."""
+        if label in self.SKIP_LABELS:
+            return None
+        stemmed = self.key(text)
+        if not stemmed or (" " not in stemmed and len(stemmed) < self.MIN_SINGLE_WORD_STEM):
+            return None
+        for name, terms in self.tables:
+            if stemmed in terms:
+                found = terms[stemmed]
+                return (next(iter(found)), name) if len(found) == 1 else None
+        return None
+
+
+@lru_cache(maxsize=4)
+def load_stem_index(paths: tuple[str, ...], source: str = "si", target: str = "ta") -> StemEntityIndex:
+    return StemEntityIndex([(Path(p).stem, load_entity_table(p, source, target)) for p in paths],
+                           source)
+
+
+def add_stem_matches(record: NerRecord, index: StemEntityIndex) -> NerRecord:
+    """Last fallback: give entities with neither a table term nor component parts the term of
+    a key with the same stems (match="stem"). Every other entity is left unchanged.
+
+    Runs after component lookup on purpose: on the E5 runs, for multi-word entities that had
+    parts, the parts' terms matched the human translation far more often than the stem term
+    (si-ta: stem better 2 times, worse 94 times); for entities without parts it never lost."""
+    started = time.perf_counter()
+    entities = []
+    for entity in record.entities:
+        found = (index.lookup(entity.text, entity.label)
+                 if entity.target is None and not entity.parts else None)
+        if found is not None:
+            entity = entity.model_copy(update={
+                "target": found[0], "target_source": found[1], "match": "stem"})
+        entities.append(entity)
+    seconds = time.perf_counter() - started
+    return record.model_copy(update={
+        "entities": entities, "lookup_latency_s": round(record.lookup_latency_s + seconds, 6)})
 
 
 def entity_table_paths(value: str | list[str] | None) -> list[str]:

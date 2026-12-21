@@ -1,0 +1,27 @@
+# E5b: ner_hybrid_add_parts_ta-si.yaml WITHOUT the LLM NER step (XLM-R entities only), to measure
+# what the LLM step adds. Same tables, component lookup and prompt; only ner.refine and run_name differ.
+run_name: ner_xlmr_parts_ta-si
+langs:
+  source: ta
+  target: si
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v6_few_shot_ner_parts_ta-si
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+  refine: none
+  component_table: data/named_enities/components-si-ta.json
+paths:
+  runs: experiments/ner_table

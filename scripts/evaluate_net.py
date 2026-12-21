@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 import numpy as np  # noqa: E402
-from openpyxl import Workbook  # noqa: E402
+from openpyxl import Workbook, load_workbook  # noqa: E402
 from openpyxl.styles import Alignment, Font, PatternFill  # noqa: E402
 from openpyxl.utils import get_column_letter  # noqa: E402
 from sacrebleu.metrics import CHRF  # noqa: E402
@@ -391,6 +391,322 @@ def evaluate(args) -> None:
                  entity_rows, unaligned_rows, threshold_rows)
 
 
+# --------------------------------------------------------------- reference mode
+#: Number words the tagger marks as MISC; they are not named entities.
+_NUMBER_WORDS = {
+    "ta": {"ஒன்று", "இரண்டு", "மூன்று", "நான்கு", "ஐந்து", "ஆறு", "ஏழு", "எட்டு", "ஒன்பது",
+           "பத்து", "நூறு", "ஆயிரம்"},
+    "si": {"එක", "දෙක", "තුන", "හතර", "පහ", "හය", "හත", "අට", "නවය", "දහය", "සියය", "දහස"},
+}
+_SI_NUMBER_SUFFIXES = ("කින්", "ක්", "ක", "යි")
+
+
+def is_named_entity(text: str, lang: str) -> bool:
+    """Drop amounts, dates and number words (tagged MISC by the model)."""
+    if any(ch.isdigit() for ch in text):
+        return False
+    word = clean(text)
+    numbers = _NUMBER_WORDS.get(lang, set())
+    if word in numbers:
+        return False
+    if lang == "si" and " " not in word:
+        for n in numbers:
+            if any(word == n + s for s in _SI_NUMBER_SUFFIXES):
+                return False
+    return True
+
+
+def cumulative(counter: Counter, k: int) -> int:
+    return sum(counter[lvl] for lvl in LEVELS[: k + 1])
+
+
+def table_entry_for(ref: str, lookups: list[dict], variants, lang: str, threshold: float):
+    """The table entry (from the run's entity_lookup.json) whose term is this reference
+    entity, if any: shows which source entity it came from and what the table gave."""
+    ref_norm = " ".join(normalized_words(ref, variants, lang))
+    best, best_score = None, 0.0
+    for row in lookups:
+        if row.get("status") != "found" or not row.get("target_term"):
+            continue
+        term_norm = " ".join(normalized_words(row["target_term"], variants, lang))
+        score = 100.0 if term_norm == ref_norm else entity_chrf(term_norm, ref_norm)
+        if score > best_score:
+            best, best_score = row, score
+    return best if best_score >= threshold else None
+
+
+def load_reference_report(path: Path, args) -> dict[str, Any]:
+    """Detail rows of an earlier --mode reference workbook, so a run can be added to it."""
+    wb = load_workbook(path, read_only=True)
+    sheets = {}
+    for title in ("Entity matches", "Translation entities", "Per letter"):
+        if title not in wb.sheetnames:
+            raise SystemExit(f"{path} has no '{title}' sheet: not a reference-mode report.")
+        rows = [list(r) for r in wb[title].iter_rows(values_only=True)]
+        width = len(rows[0])
+        sheets[title] = (rows[0], [(r + [None] * width)[:width] for r in rows[1:]])
+    title = wb["Scores"]["A1"].value or ""
+    wb.close()
+    if not title.endswith(args.direction):
+        raise SystemExit(f"{path} is for another direction: {title}")
+    if f"Similarity (chrF >= {args.threshold:g}) match" not in sheets["Entity matches"][0]:
+        raise SystemExit(f"{path} was made with another --threshold.")
+    headers, docs = sheets["Per letter"]
+    return {"names": [h.removesuffix(": exact") for h in headers[2::4]],
+            "matches": sheets["Entity matches"][1],
+            "hyps": sheets["Translation entities"][1],
+            "docs": {r[0]: r for r in docs}}
+
+
+def reference_stats(names, match_rows, hyp_rows) -> dict:
+    """Recall and precision counts rebuilt from the detail rows."""
+    stats = {n: {"rec": defaultdict(Counter), "prec": defaultdict(Counter)} for n in names}
+
+    def add(counts, label, level):
+        for key in (label, "ALL"):
+            counts[key]["total"] += 1
+            if level:
+                counts[key][level] += 1
+
+    for r in match_rows:
+        level = None
+        if r[11] == "found":
+            level = "exact" if r[6] else "normalised" if r[7] else "similarity"
+        add(stats[r[1]]["rec"], r[2], level)
+    for r in hyp_rows:
+        add(stats[r[1]]["prec"], r[2], r[5] if r[5] in LEVELS else None)
+    return stats
+
+
+def evaluate_reference(args) -> None:
+    """Reference vs translation, no source alignment.
+
+    Recall: every named entity in the reference is looked for in the translation.
+    Precision: every named entity in the translation is looked for in the reference.
+    """
+    source, target = args.direction.split("-")
+    runs = [Path(r) for r in args.run]
+    names = args.name or [r.name for r in runs]
+    if len(names) != len(runs):
+        raise SystemExit("Give one --name per --run (or none).")
+    prior = load_reference_report(Path(args.add_to), args) if args.add_to else None
+    if prior and set(prior["names"]) & set(names):
+        raise SystemExit(f"Already in {args.add_to}: {set(prior['names']) & set(names)}")
+    variants = load_variants(str(ROOT / "data" / "named_enities" / "spelling_variants.json"))
+
+    def done(run: Path) -> set[str]:
+        return {d.name for d in (run / "documents").iterdir()
+                if (d / "translation.txt").exists() and (d / "evaluation_input.json").exists()}
+
+    common = set.intersection(*(done(r) for r in runs))
+    if prior:
+        common &= set(prior["docs"])
+    common = sorted(common)
+    docs = common[: args.max_docs] if args.max_docs else common
+    print(f"Documents translated by every run: {len(common)}; evaluating {len(docs)}")
+    print("Loading NER model ...")
+    tagger = load_tagger()
+
+    match_rows, hyp_rows, doc_rows = [], [], []
+    stats = {n: {"rec": defaultdict(Counter), "prec": defaultdict(Counter)} for n in names}
+
+    for k, doc in enumerate(docs, start=1):
+        evaluation = read_json(runs[0] / "documents" / doc / "evaluation_input.json")
+        ref_text = evaluation.get("reference") or ""
+        ref_ents = [e for e in tag_text(tagger, ref_text) if is_named_entity(e["text"], target)]
+        ref_raw = clean(ref_text).split()
+        ref_norm = normalized_words(ref_text, variants, target)
+        if len(ref_raw) != len(ref_norm):
+            ref_raw = ref_norm
+
+        line = [doc, len(ref_ents)]
+        for name, run in zip(names, runs):
+            hyp_text = (run / "documents" / doc / "translation.txt").read_text(encoding="utf-8")
+            hyp_ents = [e for e in tag_text(tagger, hyp_text)
+                        if is_named_entity(e["text"], target)]
+            hyp_raw = clean(hyp_text).split()
+            hyp_norm = normalized_words(hyp_text, variants, target)
+            if len(hyp_raw) != len(hyp_norm):
+                hyp_raw = hyp_norm
+            lookup_file = run / "documents" / doc / "entity_lookup.json"
+            lookups = read_json(lookup_file) if lookup_file.exists() else []
+            rec, prec = stats[name]["rec"], stats[name]["prec"]
+
+            doc_found = Counter()
+            for r in ref_ents:
+                m = match_in_output(r["text"], hyp_text, hyp_raw, hyp_norm, variants,
+                                    args.threshold, target, hyp_ents)
+                level = m["level"]
+                for key in (r["label"], "ALL"):
+                    rec[key]["total"] += 1
+                    if level:
+                        rec[key][level] += 1
+                if level:
+                    doc_found[level] += 1
+                entry = table_entry_for(r["text"], lookups, variants, target, args.threshold)
+                span = m["span"] if m["chrf"] >= MIN_RESEMBLANCE else ""
+                match_rows.append([
+                    doc, name, r["label"], r["text"],
+                    entry["source_text"] if entry else "",
+                    entry["target_term"] if entry else "",
+                    span if level == "exact" else "",
+                    span if level in ("exact", "normalised") else "",
+                    span if level else "",
+                    m["chrf"], span,
+                    "found" if level else ("different form" if span else "missing"),
+                ])
+            for h in hyp_ents:
+                m = match_in_output(h["text"], ref_text, ref_raw, ref_norm, variants,
+                                    args.threshold, target, ref_ents)
+                for key in (h["label"], "ALL"):
+                    prec[key]["total"] += 1
+                    if m["level"]:
+                        prec[key][m["level"]] += 1
+                hyp_rows.append([doc, name, h["label"], h["text"],
+                                 m["span"] if m["level"] else "", m["level"] or "not in reference",
+                                 m["chrf"]])
+            total = len(ref_ents)
+            line += [cumulative(doc_found, 0), cumulative(doc_found, 1), cumulative(doc_found, 2),
+                     eta(cumulative(doc_found, 2), total)]
+        doc_rows.append(line)
+        print(f"  [{k}/{len(docs)}] {doc}: {len(ref_ents)} reference entities")
+
+    if prior:
+        # Every system is scored on the same letters, so earlier rows for letters the new
+        # run does not have are left out, and the earlier scores are recounted.
+        changed = [r[0] for r in doc_rows if prior["docs"][r[0]][1] != r[1]]
+        if changed:
+            raise SystemExit(f"Reference entities differ from {args.add_to} for: {changed}")
+        names = prior["names"] + names
+        order = {d: i for i, d in enumerate(docs)}
+
+        def merged(old: list, new: list) -> list:
+            rows = [r for r in old if r[0] in order] + new
+            return sorted(rows, key=lambda r: (order[r[0]], names.index(r[1])))
+
+        match_rows = merged(prior["matches"], match_rows)
+        hyp_rows = merged(prior["hyps"], hyp_rows)
+        doc_rows = [prior["docs"][r[0]] + r[2:] for r in doc_rows]
+        stats = reference_stats(names, match_rows, hyp_rows)
+
+    write_reference_report(args, names, docs, stats, match_rows, hyp_rows, doc_rows)
+
+
+def write_reference_report(args, names, docs, stats, match_rows, hyp_rows, doc_rows) -> None:
+    thr = args.threshold
+    level_names = ["Exact", "Normalised", f"Similarity (chrF >= {thr:g})"]
+    wb = Workbook()
+
+    # Scores
+    ws = wb.active
+    ws.title = "Scores"
+    ws["A1"] = f"Named entity translation: reference vs translation - {args.direction}"
+    ws["A1"].font = TITLE
+    info = [
+        ("Letters evaluated", len(docs)),
+        ("Similarity threshold (chrF)", thr),
+        ("Recall", "reference entities found in the translation / all reference entities"),
+        ("Precision", "translation entities found in the reference / all translation entities"),
+        ("Levels", "cumulative: Normalised includes Exact; Similarity includes both"),
+        ("Not counted", "numbers, dates, amounts and number words"),
+    ]
+    for r, (k, v) in enumerate(info, start=2):
+        ws.cell(row=r, column=1, value=k).font = BOLD
+        ws.cell(row=r, column=2, value=v)
+
+    row = len(info) + 3
+    ws.cell(row=row, column=1, value="Table 1. Recall by entity type (%)").font = BOLD
+    row += 1
+    header(ws, row, ["System", "Matching"] + [f"{t} (%)" for t in TYPES]
+           + ["All types (%)", "Found", "Reference entities"])
+    for name in names:
+        rec = stats[name]["rec"]
+        for k, label in enumerate(level_names):
+            row += 1
+            values = [name, label] + [eta(cumulative(rec[t], k), rec[t]["total"]) for t in TYPES]
+            values += [eta(cumulative(rec["ALL"], k), rec["ALL"]["total"]),
+                       cumulative(rec["ALL"], k), rec["ALL"]["total"]]
+            for col, value in enumerate(values, start=1):
+                ws.cell(row=row, column=col, value=value)
+        row += 1
+        values = [name, "Entities (n)"] + [rec[t]["total"] for t in TYPES] + [rec["ALL"]["total"]]
+        for col, value in enumerate(values, start=1):
+            ws.cell(row=row, column=col, value=value).font = Font(italic=True)
+
+    row += 2
+    ws.cell(row=row, column=1, value="Table 2. Precision by entity type (%)").font = BOLD
+    row += 1
+    header(ws, row, ["System", "Matching"] + [f"{t} (%)" for t in TYPES]
+           + ["All types (%)", "Found", "Translation entities"])
+    for name in names:
+        prec = stats[name]["prec"]
+        for k, label in enumerate(level_names):
+            row += 1
+            values = [name, label] + [eta(cumulative(prec[t], k), prec[t]["total"])
+                                      for t in TYPES]
+            values += [eta(cumulative(prec["ALL"], k), prec["ALL"]["total"]),
+                       cumulative(prec["ALL"], k), prec["ALL"]["total"]]
+            for col, value in enumerate(values, start=1):
+                ws.cell(row=row, column=col, value=value)
+        row += 1
+        values = [name, "Entities (n)"] + [prec[t]["total"] for t in TYPES] \
+            + [prec["ALL"]["total"]]
+        for col, value in enumerate(values, start=1):
+            ws.cell(row=row, column=col, value=value).font = Font(italic=True)
+
+    row += 2
+    ws.cell(row=row, column=1, value="Table 3. Overall recall, precision and F1 (%)").font = BOLD
+    row += 1
+    header(ws, row, ["System", "Matching", "Recall (%)", "Precision (%)", "F1 (%)",
+                     "Translation entities"])
+    for name in names:
+        rec, prec = stats[name]["rec"]["ALL"], stats[name]["prec"]["ALL"]
+        for k, label in enumerate(level_names):
+            r_ = eta(cumulative(rec, k), rec["total"])
+            p_ = eta(cumulative(prec, k), prec["total"])
+            f1 = round(2 * r_ * p_ / (r_ + p_), 2) if r_ and p_ else None
+            row += 1
+            for col, value in enumerate([name, label, r_, p_, f1, prec["total"]], start=1):
+                ws.cell(row=row, column=col, value=value)
+    ws.column_dimensions["A"].width = 26
+    ws.column_dimensions["B"].width = 26
+    for col in range(3, 10):
+        ws.column_dimensions[get_column_letter(col)].width = 14
+
+    # Entity matches (recall detail)
+    sheet_table(wb.create_sheet("Entity matches"),
+                ["Letter ID", "System", "Type", "Reference entity",
+                 "Source entity (table)", "Table term",
+                 "Exact match", "Normalised match", f"Similarity (chrF >= {thr:g}) match",
+                 "Best chrF", "Closest text in translation", "Result"],
+                match_rows, [22, 14, 7, 32, 30, 30, 30, 30, 30, 9, 32, 14])
+
+    # Translation entities (precision detail)
+    sheet_table(wb.create_sheet("Translation entities"),
+                ["Letter ID", "System", "Type", "Translation entity", "Found in reference as",
+                 "Matched level", "Best chrF"],
+                hyp_rows, [22, 14, 7, 34, 34, 16, 9])
+
+    # Per letter
+    doc_headers = ["Letter ID", "Reference entities"]
+    for name in names:
+        doc_headers += [f"{name}: exact", f"{name}: normalised", f"{name}: similarity",
+                        f"{name}: recall (%)"]
+    sheet_table(wb.create_sheet("Per letter"), doc_headers, doc_rows,
+                [22, 12] + [13] * (len(doc_headers) - 2))
+
+    out = Path(args.out) if args.out else (
+        ROOT / "experiments" / "net_eval" /
+        f"net_reference_{args.direction}_{len(docs)}docs.xlsx")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        wb.save(out)
+    except PermissionError:
+        raise SystemExit(f"Cannot write {out}: close it in Excel, or pass --out with another "
+                         "file name.") from None
+    print(f"Report written to {out}")
+
+
 # --------------------------------------------------------------------------- report
 def eta(matched: int, total: int) -> float | None:
     return round(100 * matched / total, 2) if total else None
@@ -437,6 +753,77 @@ ENTITY_HEADERS = ["Letter ID", "System", "Type", "Source entity", "Reference ent
                   "Generated (best match)", "Matched level", "chrF", "Outcome", "Errors",
                   "In table?", "Alignment evidence", "Alignment lexical score",
                   "Alignment score", "Generated found by", "Manual check (Y/N)"]
+
+
+def write_scores_sheets(wb, args, names, counts, entity_rows) -> None:
+    """Two sheets placed first: one row per entity with the match found at each level,
+    and the scores per type and overall for every run.
+
+    The levels are cumulative: an exact match also passes the normalised and similarity
+    checks (identical normalised forms give chrF 100), so it is shown in all three columns.
+    """
+    thr = args.threshold
+    level_names = ["Exact", "Normalised", f"Similarity (chrF >= {thr:g})"]
+
+    # Sheet 1: entity matches.
+    ws = wb.create_sheet("Entity matches", 0)
+    rows = []
+    for r in entity_rows:
+        doc, name, typ, src, ref, span, level, chrf = r[:8]
+        rows.append([
+            doc, name, typ, src, ref,
+            span if level == "exact" else "",
+            span if level in ("exact", "normalised") else "",
+            span if level in LEVELS else "",
+            chrf,
+        ])
+    sheet_table(ws, ["Letter ID", "System", "Type", "Source entity", "Reference entity",
+                     f"{level_names[0]} match", f"{level_names[1]} match",
+                     f"{level_names[2]} match", "Best chrF"],
+                rows, [22, 16, 7, 32, 32, 32, 32, 32, 9])
+
+    # Sheet 2: scores per type and overall (ETA = matched / aligned, %).
+    ws = wb.create_sheet("Scores", 0)
+    ws["A1"] = f"Named entity translation scores - {args.direction} (ETA = matched / aligned, %)"
+    ws["A1"].font = TITLE
+    header(ws, 3, ["System", "Matching"] + [f"{t} (%)" for t in TYPES]
+           + ["All types (%)", "Matched", "Aligned"])
+    row = 3
+    for name in names:
+        c = counts[name]
+        for k, label in enumerate(level_names):
+            upto = LEVELS[: k + 1]
+            values = [name, label]
+            for t in TYPES:
+                bt = c["by_type"][t]
+                values.append(eta(sum(bt[lvl] for lvl in upto), bt["aligned"]))
+            matched = sum(c["by_level"][lvl] for lvl in upto)
+            values += [eta(matched, c["aligned"]), matched, c["aligned"]]
+            row += 1
+            for col, value in enumerate(values, start=1):
+                ws.cell(row=row, column=col, value=value)
+        row += 1
+        values = [name, "Aligned entities (n)"] + [c["by_type"][t]["aligned"] for t in TYPES] \
+            + [c["aligned"]]
+        for col, value in enumerate(values, start=1):
+            ws.cell(row=row, column=col, value=value).font = Font(italic=True)
+        row += 1  # blank line between systems
+    row += 1
+    for line in [
+        "Levels are cumulative: Normalised includes Exact; Similarity includes both.",
+        "Normalised = invisible characters, punctuation, spelling variants and case endings "
+        "removed before comparing.",
+        f"Similarity = best chrF between the reference entity and the translation >= {thr:g}.",
+        "Aligned = source entities paired with a reference entity; unpaired ones are not scored "
+        "(see the Unaligned sheet).",
+    ]:
+        row += 1
+        ws.cell(row=row, column=1, value=line)
+    ws.column_dimensions["A"].width = 18
+    ws.column_dimensions["B"].width = 24
+    for col in range(3, 11):
+        ws.column_dimensions[get_column_letter(col)].width = 13
+    ws.freeze_panes = "A4"
 
 
 def write_report(args, names, runs, docs, common, all_docs, counts, costs, chrf_pp,
@@ -547,6 +934,8 @@ def write_report(args, names, runs, docs, common, all_docs, counts, costs, chrf_
         ws.column_dimensions[get_column_letter(col)].width = 15
     ws.freeze_panes = "A2"
 
+    write_scores_sheets(wb, args, names, counts, entity_rows)
+
     sheet_table(wb.create_sheet("Entities"), ENTITY_HEADERS, entity_rows, [22, 16, 7, 32, 32, 32, 12, 7, 10, 30, 9, 15, 10, 10, 14, 12])
 
     error_rows = [r for r in entity_rows if r[8] != "correct" or r[9]]
@@ -613,10 +1002,18 @@ def main() -> None:
     parser.add_argument("--run", action="append", required=True, help="Run folder (repeat).")
     parser.add_argument("--name", action="append", help="Display name per --run (repeat).")
     parser.add_argument("--max-docs", type=int, help="Evaluate only the first N common documents.")
-    parser.add_argument("--threshold", type=float, default=70.0,
+    parser.add_argument("--threshold", type=float, default=65.0,
                         help="chrF threshold for the similarity level (calibrate by manual check).")
     parser.add_argument("--out", help="Output .xlsx (default experiments/net_eval/...).")
-    evaluate(parser.parse_args())
+    parser.add_argument("--mode", choices=["reference", "aligned"], default="reference",
+                        help="reference: reference vs translation, no source alignment "
+                             "(default). aligned: source-reference alignment first.")
+    parser.add_argument("--add-to", help="Earlier reference-mode .xlsx: score only the given "
+                        "--run and write it together with the systems already in that file.")
+    args = parser.parse_args()
+    if args.add_to and args.mode != "reference":
+        parser.error("--add-to works only with --mode reference")
+    (evaluate_reference if args.mode == "reference" else evaluate)(args)
 
 
 if __name__ == "__main__":

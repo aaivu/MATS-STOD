@@ -228,6 +228,24 @@ class NerSettings(BaseModel):
     #: Optional Sinhala-Tamil entity table (JSON list of {si, ta}, or CSV with si,ta columns).
     #: Entities found in it get their approved Tamil term in the prompt; others go to the model.
     entity_table: str | list[str] | None = None  # one path, or several in priority order
+    #: Hybrid NER: "llm" sends each segment and the tagger's entities to the LLM, which drops
+    #: noise, fixes spans and types, adds missed names and gives each one's base form
+    #: (used as a second table lookup). "none" keeps the tagger's output as it is.
+    #: "add": the tagger's entities are kept unchanged and one LLM call per segment only
+    #: finds the named entities the tagger missed.
+    refine: Literal["none", "llm", "add"] = "none"
+    refine_prompt_version: str = "ner/refine_v1"
+    add_prompt_version: str = "ner/add_v1"
+    refine_max_output_tokens: int = Field(default=1024, gt=0)
+    #: Component-wise lookup: checked list of institution words (JSON list of {si, ta}). When
+    #: set, an ORG/LOC/MISC entity not found as a whole gets terms for its parts, from this
+    #: list and the entity tables (official table first, then place tables). None = off.
+    component_table: str | None = None
+    #: Morphology-aware lookup: an entity with no exact table match is looked up again with
+    #: every word stemmed (case endings removed), on both the entity and the table keys.
+    #: Person names and short one-word stems are skipped. Runs after component lookup, only
+    #: for entities that got no parts.
+    stem_lookup: bool = False
 
 class EvaluationSettings(BaseModel):
     primary_metric: str = "chrf++"

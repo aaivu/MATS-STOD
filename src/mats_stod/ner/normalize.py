@@ -57,8 +57,10 @@ def clean(text: str) -> str:
     return " ".join("".join(out).split())
 
 
-def stem(word: str, lang: str | None = None) -> str:
-    """Strip one case ending, then a final definiteness marker or vowel sign."""
+def stem(word: str, lang: str | None = None, case_endings: bool = True) -> str:
+    """Strip one case ending, then a final definiteness marker or vowel sign.
+    `case_endings=False` keeps case endings: for dictionary forms such as table keys, where a
+    place name can end like a case ending (පළාතොට, not පළාත + ට)."""
     lang = lang or script_of(word)
     if lang == "ta":
         suffixes, signs = TAMIL_SUFFIXES, _TAMIL_SIGNS
@@ -66,7 +68,7 @@ def stem(word: str, lang: str | None = None) -> str:
         suffixes, signs = SINHALA_SUFFIXES, _SINHALA_SIGNS
     else:
         return word.lower()
-    for suffix in suffixes:
+    for suffix in suffixes if case_endings else ():
         if word.endswith(suffix) and len(word) - len(suffix) >= _MIN_STEM:
             word = word[: -len(suffix)]
             break

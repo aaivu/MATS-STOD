@@ -38,7 +38,7 @@ ner = [
 mats-stod = "mats_stod.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = ["pytest>=8.0", "ruff>=0.5", "openpyxl>=3.1"]
 
 [build-system]
 requires = ["hatchling"]

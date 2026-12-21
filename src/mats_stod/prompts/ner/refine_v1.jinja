@@ -1,0 +1,26 @@
+{# Hybrid NER: the LLM checks and completes the XLM-R tagger's entities for one segment. #}
+You are checking named entities in a {{ source_lang }} official letter from Sri Lanka.
+
+A tagger found the candidate entities listed below in the text. Some are wrong: single
+letters, initials or numbers, common words, a name cut in two, a name with extra words, or
+the wrong type. Some names may be missing.
+
+Return the correct list of named entities in the text:
+- Types: {{ types }} (PER = person, ORG = organization, office or institution,
+  LOC = place, road, village or address part).
+- "text": the entity exactly as it is written in the text, character for character
+  (copy it; it must occur in the text). Include every word of the name and nothing more.
+- "base": the same entity in its base (dictionary) form, in {{ source_lang }}: remove case,
+  possessive, locative, dative and plural endings and punctuation. Do not translate.
+- Drop candidates that are not named entities (dates, numbers, amounts, reference
+  numbers, single letters, ordinary words such as job titles on their own).
+- Add any person, organization or place name the tagger missed.
+
+Candidates from the tagger:
+{{ candidates }}
+
+Text:
+{{ segment }}
+
+Return a JSON object: {"entities": [{"text": "...", "type": "PER|ORG|LOC", "base": "..."}, ...]}.
+Return {"entities": []} if the text has no named entities.

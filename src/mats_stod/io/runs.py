@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from ..config import REPO_ROOT, Settings
+from ..config import REPO_ROOT, NerSettings, Settings
 
 
 def _git_commit() -> str | None:
@@ -71,6 +71,13 @@ class RunDir:
             previous = yaml.safe_load(config_path.read_text(encoding="utf-8"))
             if isinstance(previous, dict) and isinstance(previous.get("segmentation"), dict):
                 previous["segmentation"].setdefault("input_unit", "auto")
+            if isinstance(previous, dict) and isinstance(previous.get("ner"), dict):
+                # Runs made before hybrid NER existed behave as refine="none", and runs
+                # made before component-wise lookup as component_table=None, and runs
+                # made before morphology-aware lookup as stem_lookup=False.
+                for key in ("refine", "refine_prompt_version", "add_prompt_version",
+                            "refine_max_output_tokens", "component_table", "stem_lookup"):
+                    previous["ner"].setdefault(key, NerSettings.model_fields[key].default)
             if previous != settings.model_dump(mode="json"):
                 raise RunConfigurationError(
                     "Run configuration differs from config_used.yaml. Use a fresh --run-id; "

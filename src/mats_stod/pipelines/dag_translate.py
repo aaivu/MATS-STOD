@@ -34,7 +34,11 @@ from ..io.runs import RunDir
 from ..io.workflow_trace import WorkflowTrace
 from ..llm.client import CachedLLM
 from ..ner import NerAgent, NerRecord, build_tagger
-from ..ner.table import normalize_text
+from ..ner.components import ComponentIndex, add_parts, load_component_index
+from ..ner.refine import NerRefiner
+from ..ner.table import (
+    StemEntityIndex, add_stem_matches, entity_table_paths, load_stem_index, normalize_text,
+)
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
@@ -103,17 +107,48 @@ def _ner_stats(ner_records: list[NerRecord], settings: Settings) -> dict[str, An
         "n_ner_segments_with_entities": sum(1 for r in ner_records if r.entities),
         "ner_entity_types": dict(sorted(by_type.items())),
         "ner_latency_s": round(sum(r.latency_s for r in ner_records), 6),
+        **(_refine_stats(ner_records) if settings.ner.refine != "none" else {}),
+        **({"n_ner_with_parts": sum(1 for r in ner_records for e in r.entities if e.parts)}
+           if settings.ner.component_table else {}),
+        **({"n_ner_stem_matches": sum(1 for r in ner_records for e in r.entities
+                                      if e.match == "stem")}
+           if settings.ner.stem_lookup else {}),
+    }
+
+
+def _refine_stats(ner_records: list[NerRecord]) -> dict[str, Any]:
+    """Hybrid NER: what the LLM pass changed, summed over the document's segments."""
+    totals: dict[str, int] = {}
+    for record in ner_records:
+        for key, value in (record.refine or {}).items():
+            if isinstance(value, bool):
+                value = int(value)
+            if isinstance(value, int):
+                totals[key] = totals.get(key, 0) + value
+    return {
+        "ner_refine_latency_s": round(sum(r.refine_latency_s for r in ner_records), 6),
+        "ner_refine": dict(sorted(totals.items())),
     }
 
 
 def _extract_entities(
     pair: DocPair, ordered: list[Segment], agent: NerAgent, llm: CachedLLM,
+    refiner: NerRefiner | None = None, components: ComponentIndex | None = None,
+    stems: StemEntityIndex | None = None,
 ) -> dict[str, NerRecord]:
-    """Step 3: tag every segment before translation. Local and deterministic,
-    so it is simply recomputed on resume rather than checkpointed."""
+    """Step 3: tag every segment before translation. Recomputed on resume rather than
+    checkpointed. With hybrid NER, an LLM pass then corrects each segment's entities.
+    Then, if on: parts for entities with no table match, and the stem lookup for those still
+    without either."""
     records: dict[str, NerRecord] = {}
     for segment in ordered:
         record = agent.extract(segment)
+        if refiner is not None:
+            record = refiner.refine(segment, record)
+        if components is not None:
+            record = add_parts(record, components)
+        if stems is not None:
+            record = add_stem_matches(record, stems)
         records[segment.seg_id] = record
         if llm.trace is not None:
             llm.trace.record_stage(
@@ -403,8 +438,12 @@ def translate_document(
     checkpointer: BaseCheckpointSaver | None,
     *,
     evaluate: bool = True,
+    restart_unfinished: bool = False,
 ) -> DocumentTranslation:
-    """Translate directly or build and execute the selected graph condition."""
+    """Translate directly or build and execute the selected graph condition.
+
+    `restart_unfinished`: the caller knows this document has no finished translation; if its
+    checkpoint was made with a different graph, start it again instead of failing."""
     if settings.translation.condition == "single_llm_document":
         if settings.ner.enabled:
             raise ValueError("NER is only wired into the graph translation conditions")
@@ -427,6 +466,9 @@ def translate_document(
     ]
     if terminology_active:
         prompt_versions.append(settings.terminology.prompt_version)
+    if settings.ner.enabled and settings.ner.refine != "none":
+        prompt_versions.append(settings.ner.add_prompt_version if settings.ner.refine == "add"
+                               else settings.ner.refine_prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
     checkpoint_settings = settings.model_dump(mode="json")
     if settings.segmentation.effective_input_unit == "sentence":
@@ -435,6 +477,17 @@ def translate_document(
     if not settings.ner.enabled:
         # NER off has the same execution contract as pre-NER runs.
         del checkpoint_settings["ner"]
+    elif settings.ner.refine == "none":
+        # Without the LLM pass, the contract is the same as before hybrid NER existed.
+        for key in ("refine", "refine_prompt_version", "add_prompt_version",
+                    "refine_max_output_tokens"):
+            del checkpoint_settings["ner"][key]
+    if settings.ner.enabled and settings.ner.component_table is None:
+        # Same contract as before component-wise lookup existed.
+        del checkpoint_settings["ner"]["component_table"]
+    if settings.ner.enabled and not settings.ner.stem_lookup:
+        # Same contract as before morphology-aware lookup existed.
+        del checkpoint_settings["ner"]["stem_lookup"]
     fingerprint = _fingerprint({
         "execution_version": 5,
         "source": pair.source_text,
@@ -458,9 +511,16 @@ def translate_document(
         "edges": sorted(e.key() for e in doc.graph.edges),
     })
     if checkpoint and saved.get("graph_fingerprint") != graph_fingerprint:
-        raise CheckpointCompatibilityError(
-            "Rebuilt graph differs from the checkpoint. Use a fresh --run-id."
-        )
+        if not restart_unfinished:
+            raise CheckpointCompatibilityError(
+                "Rebuilt graph differs from the checkpoint. Use a fresh --run-id."
+            )
+        # Segmentation and edges are LLM decisions: without a cache, a retry of a document
+        # that failed part-way can build a different graph, and the old partial state can
+        # never be resumed. The caller knows this document is unfinished, so its partial
+        # state is discarded and it is translated from the start, with the new graph.
+        checkpointer.delete_thread(config["configurable"]["thread_id"])
+        checkpoint, saved = None, {}
     ordered = sorted(doc.graph.segments, key=lambda s: s.order)
 
     if not ordered:
@@ -514,7 +574,18 @@ def translate_document(
                 if segment.seg_id in reused_ids:
                     llm.trace.reuse_stage(stage, pair.doc_id, segment.seg_id)
 
-    ner_records = (_extract_entities(pair, ordered, ner_agent, llm)
+    refiner = (NerRefiner(settings, llm, ner_agent.index)
+               if ner_agent is not None and settings.ner.refine != "none" else None)
+    components = (load_component_index(
+        settings.ner.component_table, tuple(entity_table_paths(settings.ner.entity_table)),
+        settings.langs.source, settings.langs.target)
+        if ner_agent is not None and settings.ner.component_table else None)
+    stems = (load_stem_index(
+        tuple(str(Path(p)) for p in entity_table_paths(settings.ner.entity_table)),
+        settings.langs.source, settings.langs.target)
+        if ner_agent is not None and settings.ner.stem_lookup and settings.ner.entity_table
+        else None)
+    ner_records = (_extract_entities(pair, ordered, ner_agent, llm, refiner, components, stems)
                 if ner_agent is not None else {})
     segments_by_id = {s.seg_id: s for s in ordered}
     translator = Translator(settings, llm)
@@ -613,6 +684,10 @@ def _entity_lookup_rows(result: DocumentTranslation) -> list[dict[str, Any]]:
                 "target_term": term,
                 "table": entity.target_source,
                 "term_in_output": (normalize_text(term) in output) if term is not None else None,
+                **({"origin": entity.origin, "base": entity.base, "match": entity.match}
+                   if entity.origin is not None else {}),
+                **({"parts": [{**p, "term_in_output": normalize_text(p["target"]) in output}
+                              for p in entity.parts]} if entity.parts else {}),
             })
     return rows
 

@@ -241,6 +241,11 @@ def test_rebuilt_graph_change_is_rejected(settings, monkeypatch):
     with pytest.raises(dag_translate.CheckpointCompatibilityError, match="Rebuilt graph"):
         dag_translate.translate_document(pair, settings, llm, saver)
     assert llm.ledger.n_calls == n_calls
+    # With restart_unfinished (CLI --skip-done: the document has no finished translation),
+    # the old partial state is dropped and the document is translated again with the new graph.
+    result = dag_translate.translate_document(pair, settings, llm, saver, restart_unfinished=True)
+    assert [r.seg_id for r in result.records] == [s.seg_id for s in graph.segments]
+    assert llm.ledger.n_calls > n_calls
 
 
 def test_record_persists_empty_context_diagnostics(settings):

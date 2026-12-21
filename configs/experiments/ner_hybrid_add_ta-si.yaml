@@ -1,0 +1,29 @@
+# Hybrid NER, "add" mode (XLM-R, then LLM finds only the missed entities), TWO entity tables,
+# few-shot prompt, Tamil to Sinhala. Same as ner_table_places_ta-si.yaml except ner.refine: add
+# and the run name. The XLM-R entities are kept unchanged; one LLM call per segment lists the
+# named entities XLM-R missed (with their base form, used as a second table lookup); then the
+# segment is translated with both sets of entities.
+run_name: ner_hybrid_add_ta-si
+langs:
+  source: ta
+  target: si
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 1024
+  cache_path: .cache/llm_cache_gemma_nothink.sqlite
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: graft_baseline
+  prompt_version: translate/v5_few_shot_ner_ta-si
+terminology:
+  enabled: false
+ner:
+  enabled: true
+  entity_table:
+    - data/named_enities/si-ta.json
+    - data/named_enities/address-segments-si-ta.json
+  refine: add
+paths:
+  runs: experiments/ner_table
