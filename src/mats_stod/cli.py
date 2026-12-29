@@ -532,6 +532,7 @@ def translate(
         ]
         terminology_active = (
             (settings.translation.uses_graph_memory
+             or settings.translation.uses_raw_parent_context
              or settings.translation.condition in {"single_llm_document", "independent_blocks"})
             and settings.terminology.enabled
         )

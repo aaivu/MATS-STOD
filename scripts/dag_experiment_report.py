@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1-S3).
+"""Report, validation and reusable artefacts for the DAG-relationship series (L0-L4, S1-S3, M4).
 
   uv run python scripts/dag_experiment_report.py --run runs/L0_sequential_only-si-ta \
       --out outputs/L0_sequential_only/L0_sequential_only_si_ta.xlsx --expect sequential_only \
@@ -14,7 +14,8 @@ run stopped by the time guard), then:
 * validates the graph and the context for each document (generic checks always;
   `--expect sequential_only` adds the L0 checks: N-1 sequential edges, no other edges;
   `--expect lexical` the L1-L4 checks; `--expect semantic` the S1/S2 checks, plus BGE-M3 dense-only checks for S2, or
-  the S3 cross-encoder checks);
+  the S3 cross-encoder checks; a connected_blocks_raw_context run (M4) always gets the raw-context checks:
+  no memory, context = the direct parent's complete source + this run's translation, verbatim in the prompt);
 * for semantic runs, exports each document's embeddings (embeddings.npz: ids, embeddings)
   from the run's embedding cache and checks the saved similarity matrix against them;
 * writes, per document, adjacency.json and evaluation.json next to the run artefacts,
@@ -224,7 +225,10 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
     graph = load(d / "graph.json") if (d / "graph.json").exists() else {"segments": [], "edges": []}
     gs = load(d / "stats.json")["graph_stats"]
     memories = {m["seg_id"]: m for m in load(d / "memories.json")} if (d / "memories.json").exists() else {}
-    contexts = load(d / "memory_contexts.json") if (d / "memory_contexts.json").exists() else {}
+    raw_run = settings.translation.uses_raw_parent_context   # M4: raw direct-parent context
+    contexts = (load(d / "memory_contexts.json") if (d / "memory_contexts.json").exists()
+                else load(d / "raw_contexts.json") if raw_run and (d / "raw_contexts.json").exists() else {})
+    doc_stats = load(d / "stats.json").get("stats", {})
     cpt = settings.translation.chars_per_token_estimate
 
     ids = [s["seg_id"] for s in segments]
@@ -583,10 +587,44 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
               all(e.get("relations") == {SEQUENTIAL: 1.0} for e in edges))
         c.add("every later segment has exactly its predecessor as parent",
               all(parents[ids[k]] == [ids[k - 1]] for k in range(1, n)))
+    if raw_run:
+        tr_ = trace or {}
+        mem_trace = tr_.get("memory_extraction", {})
+        c.add("no structured-memory extraction or merging (no memory files, 0 memory requests)",
+              not memories and not (d / "memories.json").exists() and not (d / "memory_contexts.json").exists()
+              and not mem_trace.get("provider_calls") and not mem_trace.get("cache_hits"),
+              f"memory provider calls={mem_trace.get('provider_calls', 0)} cache hits={mem_trace.get('cache_hits', 0)}")
+        c.add("raw context recorded for every segment", set(contexts) == set(ids), f"{len(contexts)}/{n}")
+        prompts_ = {sid: records.get(sid, {}).get("metadata", {}).get("prompt", "") for sid in ids}
+        if n:
+            c.add("first segment: no context in the prompt",
+                  "--- BEGIN CONTEXT ---" not in prompts_[ids[0]] and not contexts.get(ids[0], {}).get("prompt_context"))
+        by_id = {s["seg_id"]: s for s in segments}
+
+        def expected_context(sid):  # rebuilt independently: complete source + this run's translation
+            lines = []
+            for pid in parents[sid]:
+                lines += [f"[{by_id[pid]['order']}] source: {by_id[pid]['text']}",
+                          f"[{by_id[pid]['order']}] translation: {records.get(pid, {}).get('target_text')}"]
+            return "\n".join(lines)
+
+        bad = [sid for sid in ids if contexts.get(sid, {}).get("prompt_context", "") != expected_context(sid)]
+        c.add("context = complete source + generated translation of the direct parent only "
+              "(no earlier block, no summary, no extraction)", not bad, ", ".join(bad[:5]))
+        bad = [sid for sid in ids[1:] if f"--- BEGIN CONTEXT ---\n{contexts.get(sid, {}).get('prompt_context')}\n--- END CONTEXT ---"
+               not in prompts_[sid]]
+        c.add("context sent verbatim in the rendered translation prompt", not bad, ", ".join(bad[:5]))
+        c.add("structured-memory instructions not rendered; general context instructions rendered",
+              all("The context is structured memory" not in prompts_[sid] for sid in ids)
+              and all("Context from earlier parts of the same document" in prompts_[sid] for sid in ids[1:]))
+        c.add("no context truncation",
+              not any(r.get("metadata", {}).get("context_truncated") for r in records.values())
+              and not any(v.get("truncated") for v in contexts.values()))
     # Leakage: no reference paragraph (absent from the model's own output) may reach a prompt input.
     prompt_inputs = "\n".join([s["text"] for s in segments]
                               + [m.get("prompt", "") for m in memories.values()]
-                              + [v.get("prompt_context", "") for v in contexts.values()])
+                              + [v.get("prompt_context", "") for v in contexts.values()]
+                              + ([r.get("metadata", {}).get("prompt", "") for r in records.values()] if raw_run else []))
     leaked = []
     if reference:
         for para in reference.split("\n"):
@@ -725,6 +763,19 @@ def analyse_document(d: Path, settings: Settings, expect: str | None, event: dic
                 "tokenizer_model_max_length", "max_position_embeddings", "native_max_length",
                 "embedding_statistics")},
         } if cross_run else {}),
+        **({  # M4 raw-context statistics (not added to other runs)
+            "context_source_tokens_est": sum(v.get("source_context_tokens_est", 0) for v in contexts.values()),
+            "context_target_tokens_est": sum(v.get("target_context_tokens_est", 0) for v in contexts.values()),
+            "max_context_tokens_est": max(ctx_tokens, default=0),
+            "n_segments_empty_context": sum(1 for t in ctx_tokens if not t),
+            "n_segments_nonempty_context": sum(1 for t in ctx_tokens if t),
+            "n_context_truncations": sum(1 for v in contexts.values() if v.get("truncated"))
+                                     + sum(1 for r in records.values() if r.get("metadata", {}).get("context_truncated")),
+            "avg_translation_prompt_tokens": (round(sum(r.get("tokens_in", 0) for r in records.values()) / len(records), 2)
+                                              if records else None),
+            "raw_context_construction_s": round(sum(v.get("context_construction_s", 0.0) for v in contexts.values()), 6),
+            "document_reconstruction_s": doc_stats.get("document_reconstruction_s"),
+        } if raw_run else {}),
         "_m3": {k: gs.get(f"inferrer_{k}") for k in (
             "embedding_library", "embedding_representation", "return_dense", "return_sparse",
             "return_colbert_vecs", "padding", "tokenizer_model_max_length", "max_position_embeddings",
@@ -766,9 +817,17 @@ CE_COLUMNS = ["n_candidate_pairs", "n_pair_scores", "n_pairs_scored", "n_pair_ca
               "n_truncated_query_side", "n_truncated_passage_side", "pct_truncated_pairs", "truncated_pairs"]
 
 
-def doc_columns(method: str) -> list[str]:
+RAW_COLUMNS = ["context_source_tokens_est", "context_target_tokens_est", "max_context_tokens_est",
+               "n_segments_empty_context", "n_segments_nonempty_context", "n_context_truncations",
+               "avg_translation_prompt_tokens", "raw_context_construction_s", "document_reconstruction_s"]
+
+
+def doc_columns(method: str, raw: bool = False) -> list[str]:
     """L0-L4 keep DOC_COLUMNS exactly; S1/S2 replace the lexical columns with semantic ones;
-    S3 replaces the embedding/cosine columns with cross-encoder ones (no embeddings in S3)."""
+    S3 replaces the embedding/cosine columns with cross-encoder ones (no embeddings in S3);
+    M4 (raw direct-parent context, sequential DAG) adds the raw-context columns to L0's."""
+    if raw:
+        return DOC_COLUMNS + RAW_COLUMNS
     if method in CROSS_ENCODER_METHODS:
         cols = []
         for c_ in DOC_COLUMNS:
@@ -871,6 +930,33 @@ def crossencoder_overall(rows: list[dict], settings: Settings) -> dict:
            for k in ("mean", "median", "max", "pct_above_threshold")},
         **{f"docmean_nonseq_rel_raw_{k}": mean([r.get(f"nonseq_rel_raw_{k}") for r in rows])
            for k in ("mean", "median", "max")},
+    }
+
+
+def raw_context_overall(rows: list[dict], settings: Settings) -> dict:
+    """M4 overall: what the context was and how large it was (estimates as in L0)."""
+    calls = sum(r["translation_llm_calls"] for r in rows)
+    return {
+        "context_representation": ("raw bilingual: complete original source text and this run's generated "
+                                   "translation of the direct parent (B(i-1)); no structured memory"),
+        "context_format": "[k] source: <source text>\n[k] translation: <generated translation> (k = 0-based block position)",
+        "context_mode": settings.translation.condition,
+        "context_token_estimate": f"chars / {settings.translation.chars_per_token_estimate} (as in L0-S3)",
+        "context_source_tokens_total_est": sum(r["context_source_tokens_est"] for r in rows),
+        "context_target_tokens_total_est": sum(r["context_target_tokens_est"] for r in rows),
+        "max_context_tokens_est": max((r["max_context_tokens_est"] for r in rows), default=None),
+        "n_segments_empty_context_total": sum(r["n_segments_empty_context"] for r in rows),
+        "n_segments_nonempty_context_total": sum(r["n_segments_nonempty_context"] for r in rows),
+        "n_context_truncations_total": sum(r["n_context_truncations"] for r in rows),
+        "avg_translation_prompt_tokens": (round(sum(r["translation_tokens_in"] for r in rows) / calls, 2)
+                                          if calls else None),
+        "avg_context_tokens_per_nonempty_segment_est": (
+            round(sum(r["context_tokens_total_est"] for r in rows)
+                  / sum(r["n_segments_nonempty_context"] for r in rows), 2)
+            if sum(r["n_segments_nonempty_context"] for r in rows) else None),
+        "raw_context_construction_s_total": round(sum(r["raw_context_construction_s"] or 0 for r in rows), 4),
+        "document_reconstruction_s_total": round(sum(r["document_reconstruction_s"] or 0 for r in rows), 4),
+        "memory_extraction_requests_total": sum(r["memory_llm_calls"] for r in rows),
     }
 
 
@@ -989,7 +1075,8 @@ def main() -> None:
         "relation_method": settings.relation.method,
         "translation_condition": settings.translation.condition,
         "translation_prompt": settings.translation.prompt_version,
-        "memory_prompt": settings.memory.prompt_version,
+        "memory_prompt": ("not applicable (M4: no memory extraction)" if settings.translation.uses_raw_parent_context
+                          else settings.memory.prompt_version),
         "lexical_analyzer": settings.relation.lexical_analyzer if settings.relation.method == "lexical_tfidf" else None,
         "lexical_ngram_range": (str(list(settings.relation.lexical_ngram_range))
                                 if settings.relation.method == "lexical_tfidf" else None),
@@ -1081,6 +1168,7 @@ def main() -> None:
         **(semantic_overall(rows, settings) if settings.relation.method in BI_ENCODER_METHODS
            else crossencoder_overall(rows, settings) if settings.relation.method in CROSS_ENCODER_METHODS
            else {}),
+        **(raw_context_overall(rows, settings) if settings.translation.uses_raw_parent_context else {}),
         # per-session lists (resumed runs) are written as JSON text
         **{f"notebook_{k}": json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in nb_timing.items()},
     }
@@ -1095,6 +1183,28 @@ def main() -> None:
         overall["total_pipeline_s"] = round(
             overall["document_processing_s_total"] + (overall.get("notebook_model_load_s") or 0)
             + overall["evaluation_s"], 3)
+    if settings.translation.uses_raw_parent_context:
+        # M4 primary metrics first (comparable with the L0 values of the same names).
+        lexical_keys = [k for k in overall if k.startswith(("lexical_", "tfidf_", "docmean_tfidf", "pooled_tfidf"))
+                        or k in ("n_lexical_labelled_edges_total", "n_documents_empty_tfidf_vocabulary")]
+        for k in lexical_keys:
+            del overall[k]
+        primary = {
+            "primary_bleu": overall["corpus_bleu"],
+            "primary_chrf++": overall["corpus_chrf++"],
+            "primary_xcomet_xl": None,  # not computed in this experiment (not part of the L0 evaluation)
+            "primary_avg_context_tokens_per_segment_est": overall["avg_context_tokens_per_segment_est"],
+            "primary_avg_graph_time_s": mean([(r["block_identification_s"] or 0) + (r["graph_construction_s"] or 0)
+                                              for r in rows]),
+            "primary_avg_translation_time_s": mean([r["translation_s"] for r in rows]),
+            "primary_avg_processing_time_s": overall["avg_document_processing_s"],
+            "primary_failed_documents": overall["n_documents_failed"],
+        }
+        head = {k: overall[k] for k in ("experiment_id", "direction", "translation_model", "relation_method",
+                                        "translation_condition")}
+        overall = {**head, **primary,
+                   "successful_doc_ids": ", ".join(r["doc_id"] for r in rows),
+                   **{k: v for k, v in overall.items() if k not in head}}
 
     summary = {"overall": overall, "hardware": hardware, "failures": fail_rows,
                "validation_failures": [r for r in val_rows if not r[2]]}
@@ -1103,8 +1213,8 @@ def main() -> None:
     wb = Workbook()
     ws = wb.active
     ws.title = "documents"
-    ws.append(doc_columns(settings.relation.method))
-    columns = doc_columns(settings.relation.method)
+    columns = doc_columns(settings.relation.method, raw=settings.translation.uses_raw_parent_context)
+    ws.append(columns)
     for r in rows:
         ws.append([cell(r.get(k)) for k in columns])
     ws = wb.create_sheet("overall")

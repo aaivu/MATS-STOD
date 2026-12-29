@@ -4,7 +4,10 @@ A document is segmented and connected through graph_pipeline. The default first
 resolves terminology for every segment, then executes alternating translation
 and local-memory extraction stages in reading order, merging only direct-parent
 memories. The retained raw-context condition uses an all-parent barrier per
-segment and depth-selected raw passages.
+segment and depth-selected raw passages. M4 (connected_blocks_raw_context) runs the
+same reading-order translation stages as connected_blocks, without memory extraction,
+and shows each block the complete source and generated translation of its direct
+parents instead of their merged memory.
 
 LangGraph is used here, and nowhere else in the pipeline, per DECISIONS.md
 D25: this is the one stage with real per-node state and a use for
@@ -19,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import operator
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
@@ -36,7 +40,7 @@ from ..llm.client import CachedLLM
 from ..prompts.registry import prompt_text
 from ..schemas import DiscourseGraph, Segment, TranslationRecord
 from ..terminology import GlossaryStore, TerminologyAgent, TerminologyRecord
-from ..translation.context import ContextBlock, build_dag_context
+from ..translation.context import ContextBlock, build_dag_context, build_raw_parent_context
 from ..translation.memory import MemoryAgent, MemoryRecord, merge_memories
 from ..translation.translator import Translator
 from .graph_pipeline import build_document_graph
@@ -58,6 +62,8 @@ class _TranslationState(TypedDict):
     records: Annotated[dict[str, dict[str, Any]], operator.or_]
     memories: Annotated[dict[str, dict[str, Any]], operator.or_]
     memory_contexts: Annotated[dict[str, dict[str, Any]], operator.or_]
+    #: M4: per segment, the raw direct-parent context it was shown (audit only).
+    raw_contexts: Annotated[dict[str, dict[str, Any]], operator.or_]
     terminology: Annotated[dict[str, dict[str, Any]], operator.or_]
 
 
@@ -80,6 +86,7 @@ class DocumentTranslation:
     stats: dict[str, Any] = field(default_factory=dict)
     memories: list[MemoryRecord] = field(default_factory=list)
     memory_contexts: dict[str, Any] = field(default_factory=dict)
+    raw_contexts: dict[str, Any] = field(default_factory=dict)
     terminology: list[TerminologyRecord] = field(default_factory=list)
     glossary_snapshot: dict[str, Any] | None = None
     terminology_evaluation: dict[str, Any] | None = None
@@ -257,11 +264,13 @@ def _build_memory_app(
     llm: CachedLLM,
     glossary: GlossaryStore | None = None,
 ):
-    """Run terminology before reading-order translation, with memory for GRAFT."""
+    """Run terminology before reading-order translation, with memory for GRAFT
+    (or, for M4, the direct parents' raw source and generated translation)."""
     builder = StateGraph(_TranslationState)
     segments = {s.seg_id: s for s in graph.segments}
     condition = settings.translation.condition
     agent = MemoryAgent(settings, llm) if settings.translation.uses_graph_memory else None
+    raw_context = settings.translation.uses_raw_parent_context
     terminology_agent: TerminologyAgent | None = None
     if settings.terminology.enabled:
         glossary = glossary or GlossaryStore.from_settings(settings)
@@ -279,7 +288,14 @@ def _build_memory_app(
 
     def translation_node(sid):
         def run(state):
-            if agent is None:
+            if raw_context:
+                started = time.perf_counter()
+                records = {k: TranslationRecord.model_validate(v)
+                           for k, v in state["records"].items()}
+                context, audit = build_raw_parent_context(
+                    graph.parents(sid), segments, records, settings)
+                audit["context_construction_s"] = round(time.perf_counter() - started, 6)
+            elif agent is None:
                 context = ContextBlock(text="", empty_reason=condition)
             else:
                 memories = {k: MemoryRecord.model_validate(v)
@@ -295,6 +311,8 @@ def _build_memory_app(
             update = {"records": {sid: record.model_dump(mode="json")}}
             if agent is not None:
                 update["memory_contexts"] = {sid: audit}
+            elif raw_context:
+                update["raw_contexts"] = {sid: audit}
             return update
         return run
 
@@ -373,12 +391,14 @@ def translate_document(
         raise ValueError("Graph translation requires a checkpointer")
     condition = settings.translation.condition
     uses_memory = settings.translation.uses_graph_memory
-    terminology_pipeline = uses_memory or condition == "independent_blocks"
+    terminology_pipeline = (uses_memory or condition == "independent_blocks"
+                            or settings.translation.uses_raw_parent_context)
     terminology_active = terminology_pipeline and settings.terminology.enabled
     glossary = _load_document_glossary(pair, settings, llm, active=terminology_active)
     if llm.trace is not None and not uses_memory:
         reason = "independent block translation" if condition == "independent_blocks" else (
-            "raw-context translation"
+            "raw direct-parent context (M4): no memory extraction"
+            if settings.translation.uses_raw_parent_context else "raw-context translation"
         )
         llm.trace.record_stage("memory_extraction", "skipped", doc_id=pair.doc_id,
                                reason=reason)
@@ -392,6 +412,10 @@ def translate_document(
         prompt_versions = [settings.translation.prompt_version]
     elif condition == "connected_blocks":
         prompt_versions.remove(settings.segmentation.prompt_version)
+    elif settings.translation.uses_raw_parent_context:
+        # Blocks are kept as they are and no memory is extracted: neither prompt is used.
+        prompt_versions.remove(settings.segmentation.prompt_version)
+        prompt_versions.remove(settings.memory.prompt_version)
     if terminology_active:
         prompt_versions.append(settings.terminology.prompt_version)
     config = {"configurable": {"thread_id": f"{pair.direction}:{pair.doc_id}"}}
@@ -503,6 +527,8 @@ def translate_document(
     # adding (D25).
     initial = {"records": {}, "memories": {}, "memory_contexts": {}, "terminology": {},
                "fingerprint": fingerprint, "graph_fingerprint": graph_fingerprint}
+    if settings.translation.uses_raw_parent_context:
+        initial["raw_contexts"] = {}
     final_state = app.invoke(None if checkpoint else initial, config=config)
 
     records_by_id = {
@@ -510,7 +536,9 @@ def translate_document(
         for seg_id, rec in final_state["records"].items()
     }
     records = [records_by_id[s.seg_id] for s in ordered]
+    t_reassemble = time.perf_counter()
     output = _reassemble(pair.source_text, ordered, records)
+    reconstruction_s = round(time.perf_counter() - t_reassemble, 6)
 
     terminology_records = [
         TerminologyRecord.model_validate(final_state["terminology"][s.seg_id])
@@ -518,6 +546,8 @@ def translate_document(
         if s.seg_id in final_state.get("terminology", {})
     ]
     stats = _translation_stats(records, terminology_records, settings)
+    if settings.translation.uses_raw_parent_context:
+        stats["document_reconstruction_s"] = reconstruction_s
 
     terminology_evaluation = None
     if glossary is not None and evaluate:
@@ -554,6 +584,7 @@ def translate_document(
         memories=[MemoryRecord.model_validate(final_state["memories"][s.seg_id])
                   for s in ordered if s.seg_id in final_state.get("memories", {})],
         memory_contexts=final_state.get("memory_contexts", {}),
+        raw_contexts=final_state.get("raw_contexts", {}),
         terminology=terminology_records,
         glossary_snapshot=glossary.snapshot() if glossary is not None else None,
         terminology_evaluation=terminology_evaluation,
@@ -571,6 +602,8 @@ def write_document_artifacts(
     if run.settings.translation.uses_graph_memory:
         run.write_json(f"documents/{result.doc_id}/memories.json", result.memories)
         run.write_json(f"documents/{result.doc_id}/memory_contexts.json", result.memory_contexts)
+    if run.settings.translation.uses_raw_parent_context:
+        run.write_json(f"documents/{result.doc_id}/raw_contexts.json", result.raw_contexts)
     if result.terminology:
         run.write_json(f"documents/{result.doc_id}/terminology.json", result.terminology)
     if result.terminology_evaluation is not None:
@@ -604,6 +637,8 @@ def write_document_artifacts(
         }
         if run.settings.translation.uses_graph_memory:
             artifacts.update(memories="memories.json", memory_contexts="memory_contexts.json")
+        if run.settings.translation.uses_raw_parent_context:
+            artifacts["raw_contexts"] = "raw_contexts.json"
         if result.terminology:
             artifacts["terminology"] = "terminology.json"
         if result.terminology_evaluation is not None:

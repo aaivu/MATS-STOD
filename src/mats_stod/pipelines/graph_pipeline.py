@@ -53,7 +53,7 @@ class BaselineConfigurationError(ValueError):
 
 def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> DocumentGraph:
     """Segment one document and build its discourse graph."""
-    if settings.translation.uses_graph_memory and (
+    if settings.translation.uses_direct_parent_context and (
         settings.graph.max_parents > 0 or settings.graph.max_pair_distance is not None
         or settings.graph.transitive_reduction
     ):
@@ -65,7 +65,8 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
                                      "semantic_bge_m3", "semantic_bge_reranker")
             and not settings.translation.keeps_blank_line_blocks):
         raise ValueError(f"relation.method: {settings.relation.method} needs translation."
-                         "condition: connected_blocks (one structural block = one segment)")
+                         "condition: connected_blocks or connected_blocks_raw_context "
+                         "(one structural block = one segment)")
     llm = graph_llm_for(settings, llm)
     t_start = time.perf_counter()
     seg = segment_document(pair, settings, llm)
@@ -110,7 +111,7 @@ def build_document_graph(pair: DocPair, settings: Settings, llm: CachedLLM) -> D
         inferrer = GraftPairwiseEdgeInferrer(settings, llm)
 
     structural = []
-    if not settings.translation.uses_graph_memory:
+    if not settings.translation.uses_direct_parent_context:
         with llm.audit_stage("structural_edges", doc_id=pair.doc_id) as audit:
             structural = infer_structural_edges(seg.document, seg.segments)
             audit.update(n_edges=len(structural))

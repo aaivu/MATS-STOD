@@ -188,7 +188,7 @@ class ProtectSettings(BaseModel):
 class TranslationSettings(BaseModel):
     condition: Literal[
         "graft_baseline", "dag_raw_context", "single_llm_document", "independent_blocks",
-        "connected_blocks",
+        "connected_blocks", "connected_blocks_raw_context",
     ] = "graft_baseline"
     prompt_version: str = "translate/v1"
     domain_note: str = "Official government document. Formal register."
@@ -209,11 +209,25 @@ class TranslationSettings(BaseModel):
 
     @property
     def keeps_blank_line_blocks(self) -> bool:
-        return self.condition in {"independent_blocks", "connected_blocks"}
+        return self.condition in {"independent_blocks", "connected_blocks",
+                                  "connected_blocks_raw_context"}
 
     @property
     def uses_graph_memory(self) -> bool:
         return self.condition in {"graft_baseline", "connected_blocks"}
+
+    @property
+    def uses_raw_parent_context(self) -> bool:
+        """M4: each block's context is the complete source text and generated translation
+        of its direct parents (no memory extraction, no ancestors, no truncation)."""
+        return self.condition == "connected_blocks_raw_context"
+
+    @property
+    def uses_direct_parent_context(self) -> bool:
+        """Conditions that translate in reading order with direct-parent context only and
+        share the GRAFT graph contract (all approved edges, no parent cap, no structural
+        edges): structured memory (graft_baseline, connected_blocks) or raw text (M4)."""
+        return self.uses_graph_memory or self.uses_raw_parent_context
 
 
 class MemorySettings(BaseModel):

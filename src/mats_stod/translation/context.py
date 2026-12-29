@@ -52,6 +52,49 @@ def _pair_lines(
     return lines
 
 
+def build_raw_parent_context(
+    parent_ids: list[str],
+    segments_by_id: dict[str, Segment],
+    records: dict[str, TranslationRecord],
+    settings: Settings,
+) -> tuple[ContextBlock, dict]:
+    """M4 (connected_blocks_raw_context): the direct parents' complete raw text.
+
+    Reuses the dag_raw_context formatter (`_pair_lines`): for every direct parent, in
+    reading order, its complete original source text and the translation this run
+    generated for it. Nothing is summarised, extracted or truncated; an over-long
+    request fails in the translator's capacity check instead. A parent without a
+    finished translation is an error, never a silent source-only context. Returns the
+    context and an audit record (what the model was shown, its estimated tokens).
+    """
+    cpt = settings.translation.chars_per_token_estimate
+    parents = sorted(set(parent_ids), key=lambda sid: segments_by_id[sid].order)
+    missing = [sid for sid in parents if sid not in records]
+    if missing:
+        raise RuntimeError(f"Cannot build raw context: parents {missing} have no translation")
+    text = "\n".join(_pair_lines(parents, segments_by_id, records))
+    source_tokens = sum(estimate_tokens(segments_by_id[sid].text, cpt) for sid in parents)
+    target_tokens = sum(estimate_tokens(records[sid].target_text, cpt) for sid in parents)
+    tokens = estimate_tokens(text, cpt) if text else 0
+    audit = {
+        "parent_ids": parents,
+        "context_type": "raw_bilingual_direct_parents",
+        "sources": [{"seg_id": sid, "text": segments_by_id[sid].text} for sid in parents],
+        "translations": [{"seg_id": sid, "text": records[sid].target_text} for sid in parents],
+        "prompt_context": text,
+        "context_tokens_est": tokens,
+        "source_context_tokens_est": source_tokens,
+        "target_context_tokens_est": target_tokens,
+        "truncated": False,
+    }
+    block = ContextBlock(
+        text=text, seg_ids=parents, selected_seg_ids=parents,
+        estimated_tokens_before=tokens, estimated_tokens_after=tokens,
+        empty_reason=None if parents else "no_direct_parents",
+    )
+    return block, audit
+
+
 def build_dag_context(
     parent_ids: list[str],
     segments_by_id: dict[str, Segment],

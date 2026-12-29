@@ -188,6 +188,7 @@ class Translator:
         cached = False
         condition = self.settings.translation.condition
         strict_segment = (self.settings.translation.uses_graph_memory
+                          or self.settings.translation.uses_raw_parent_context
                           or condition == "independent_blocks")
         strict = strict_segment or condition == "single_llm_document"
 
