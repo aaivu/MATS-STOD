@@ -50,7 +50,9 @@ echo '@@nproc'; nproc
 echo '@@mem_kb'; sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' /proc/meminfo
 echo '@@os'; sed -n 's/^PRETTY_NAME=//p' /etc/os-release
 echo '@@ollama'; (ollama --version 2>/dev/null || ~/ollama/bin/ollama --version 2>/dev/null) | tr '\n' ' '
-echo; echo '@@ollama_env'; for p in $(pgrep -f 'ollama serve'); do tr '\0' '\n' < /proc/$p/environ 2>/dev/null | grep '^OLLAMA_'; done | sort -u
+echo; echo '@@ollama_env'; (systemctl show ollama --property=Environment --value 2>/dev/null | tr ' ' '\n';
+  for p in $(pgrep -f 'ollama serve'); do tr '\0' '\n' < /proc/$p/environ 2>/dev/null; done) | grep '^OLLAMA_' | sort -u
+echo '@@ollama_service'; systemctl is-active ollama 2>/dev/null
 """
 
 
@@ -108,10 +110,18 @@ def server_info(ssh: str | None) -> dict:
     """Server hardware: over one SSH call (--ssh), else nvidia-smi on this machine."""
     if ssh:
         try:
-            out = subprocess.run(["ssh", ssh, "bash", "-s"], input=REMOTE_SCRIPT, capture_output=True,
-                                 text=True, timeout=180, encoding="utf-8", errors="replace").stdout
+            proc = subprocess.run(["ssh", ssh, "bash", "-s"], input=REMOTE_SCRIPT, capture_output=True,
+                                  text=True, timeout=180, encoding="utf-8", errors="replace")
         except (OSError, subprocess.SubprocessError) as exc:
-            return {"server_info_error": f"ssh failed: {exc}"}
+            proc = None
+            error = f"ssh failed: {exc}"
+        if proc is None or "@@gpu" not in proc.stdout:
+            if proc is not None:
+                error = f"ssh exit {proc.returncode}: {proc.stderr.strip()[-300:]}"
+            print(f"WARNING: server hardware not recorded ({error})", file=sys.stderr)
+            return {"server": ssh.split("@")[-1], "gpu": "not recorded (ssh failed)",
+                    "server_info_error": error}
+        out = proc.stdout
     else:
         out = "@@gpu\n" + run_text(["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
                                     "--format=csv,noheader"])
@@ -140,7 +150,9 @@ def server_info(ssh: str | None) -> dict:
             "server_ram_gb": round(int(mem_kb) / 2**20, 1) if mem_kb.isdigit() else None,
             "server_os": (sections.get("os") or [None])[0],
             "ollama_version_cli": (sections.get("ollama") or [None])[0],
-            "ollama_server_env": sections.get("ollama_env") or "none set (Ollama defaults)",
+            "ollama_service": (sections.get("ollama_service") or ["not a systemd service"])[0],
+            # Empty = no OLLAMA_* variable found in the service or readable process environment.
+            "ollama_server_env": sections.get("ollama_env") or "no OLLAMA_* variables found (server defaults)",
         })
     return info
 
