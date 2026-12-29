@@ -1,0 +1,36 @@
+# Experiment M4 (ta -> si): sequential DAG + raw bilingual context, Tamil source, Sinhala target.
+# Identical to M4_sequential_raw_bilingual_si_ta.yaml (si -> ta) except the direction,
+# run_name and cache path. Same blocks (one blank-line block = one segment = one DAG node =
+# one translation unit, no merging, no splitting), same sequential-only DAG (Si -> Si+1,
+# {sequential: 1.0}, no relationship model), same Gemma 4 12B settings and translate/v1 prompt.
+# Context: when translating block Bi (i > 1), the complete original Tamil source text of
+# B(i-1) and the Sinhala translation this run generated for it (no structured memory, no
+# memory extraction calls, no ancestors, no truncation). B1 has no context.
+# Documents: all 390 (--portion all); the P0 split file is kept for the held-out results.
+run_name: M4_sequential_raw_bilingual_ta_si
+langs:
+  source: ta
+  target: si
+paths:
+  split_file: configs/splits/P0_dev_split.json
+llm:
+  provider: openai_compat
+  model: gemma4:12b
+  max_output_tokens: 4096
+  timeout_s: 600
+  openai_enable_thinking: false
+  cache_path: .cache/llm_cache_M4_sequential_raw_bilingual_ta_si.sqlite
+relation:
+  method: sequential
+segmentation:
+  input_unit: blank_line
+translation:
+  condition: connected_blocks_raw_context
+  request_token_limit: 16000
+terminology:
+  enabled: false
+memory:
+  # No memory is extracted in M4. This value is kept because the translation request
+  # capacity check (check_request_capacity) reads memory.request_token_limit: the same
+  # 16000-token fail-never-truncate limit as L0.
+  request_token_limit: 16000

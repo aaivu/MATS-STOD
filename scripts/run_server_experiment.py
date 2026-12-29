@@ -110,18 +110,19 @@ def server_info(ssh: str | None) -> dict:
     """Server hardware: over one SSH call (--ssh), else nvidia-smi on this machine."""
     if ssh:
         try:
-            proc = subprocess.run(["ssh", ssh, "bash", "-s"], input=REMOTE_SCRIPT, capture_output=True,
-                                  text=True, timeout=180, encoding="utf-8", errors="replace")
+            # Bytes, not text: text-mode stdin on Windows sends CRLF, and bash then sees a
+            # trailing carriage return on every command line.
+            proc = subprocess.run(["ssh", ssh, "bash", "-s"], input=REMOTE_SCRIPT.encode("utf-8"),
+                                  capture_output=True, timeout=180)
+            out = proc.stdout.decode("utf-8", "replace")
+            err = proc.stderr.decode("utf-8", "replace").strip()
         except (OSError, subprocess.SubprocessError) as exc:
-            proc = None
-            error = f"ssh failed: {exc}"
-        if proc is None or "@@gpu" not in proc.stdout:
-            if proc is not None:
-                error = f"ssh exit {proc.returncode}: {proc.stderr.strip()[-300:]}"
+            out, err, proc = "", f"ssh failed: {exc}", None
+        if "@@gpu" not in out or "@@nproc" not in out:
+            error = f"ssh exit {proc.returncode}: {err[-300:]}" if proc is not None else err
             print(f"WARNING: server hardware not recorded ({error})", file=sys.stderr)
             return {"server": ssh.split("@")[-1], "gpu": "not recorded (ssh failed)",
                     "server_info_error": error}
-        out = proc.stdout
     else:
         out = "@@gpu\n" + run_text(["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
                                     "--format=csv,noheader"])
@@ -135,7 +136,8 @@ def server_info(ssh: str | None) -> dict:
             sections[key].append(line.strip())
     gpus = sections.get("gpu", [])
     info = {
-        "gpu": "\n".join(gpus) or "not recorded (pass --ssh user@server)",
+        "gpu": "\n".join(gpus) or ("nvidia-smi returned nothing on the server" if ssh
+                                   else "not recorded (pass --ssh user@server)"),
         "gpu_count": len(gpus) or None,
         "gpu_memory": ", ".join(g.split(",")[1].strip() for g in gpus if "," in g) or None,
         "gpu_driver": gpus[0].split(",")[2].strip() if gpus and gpus[0].count(",") >= 2 else None,
