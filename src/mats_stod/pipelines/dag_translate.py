@@ -511,6 +511,9 @@ def translate_document(
     if settings.ner.enabled and not settings.ner.stem_lookup:
         # Same contract as before morphology-aware lookup existed.
         del checkpoint_settings["ner"]["stem_lookup"]
+    if not settings.terminology.whole_words:
+        # Same contract as before whole-word term matching existed.
+        del checkpoint_settings["terminology"]["whole_words"]
     fingerprint = _fingerprint({
         "execution_version": 5,
         "source": pair.source_text,
@@ -524,10 +527,15 @@ def translate_document(
     checkpoint = checkpointer.get_tuple(config)
     saved = checkpoint.checkpoint.get("channel_values", {}) if checkpoint else {}
     if checkpoint and saved.get("fingerprint") != fingerprint:
-        raise CheckpointCompatibilityError(
-            "Checkpoint is legacy or incompatible with this source/configuration. "
-            "Use a fresh --run-id; existing checkpoints were left unchanged."
-        )
+        if not restart_unfinished:
+            raise CheckpointCompatibilityError(
+                "Checkpoint is legacy or incompatible with this source/configuration. "
+                "Use a fresh --run-id; existing checkpoints were left unchanged."
+            )
+        # The caller knows this document has no finished translation (--skip-done): its
+        # partial state was made with other prompts or settings, so start it again.
+        checkpointer.delete_thread(config["configurable"]["thread_id"])
+        checkpoint, saved = None, {}
     doc = build_document_graph(pair, settings, llm)
     graph_fingerprint = _fingerprint({
         "segments": [s.model_dump(mode="json") for s in doc.graph.segments],

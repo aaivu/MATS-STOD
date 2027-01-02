@@ -78,6 +78,9 @@ class RunDir:
                 for key in ("refine", "refine_prompt_version", "add_prompt_version",
                             "refine_max_output_tokens", "component_table", "stem_lookup"):
                     previous["ner"].setdefault(key, NerSettings.model_fields[key].default)
+            if isinstance(previous, dict) and isinstance(previous.get("terminology"), dict):
+                # Runs made before whole-word matching existed behave as whole_words=False.
+                previous["terminology"].setdefault("whole_words", False)
             if previous != settings.model_dump(mode="json"):
                 raise RunConfigurationError(
                     "Run configuration differs from config_used.yaml. Use a fresh --run-id; "

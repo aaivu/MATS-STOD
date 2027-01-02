@@ -460,3 +460,61 @@ def test_raw_context_overlay_disables_terminology():
     settings = load_settings(overlays=["configs/experiments/raw_context.yaml"])
     assert settings.translation.condition == "dag_raw_context"
     assert settings.terminology.enabled is False
+
+
+def _small_store(si, ta):
+    from mats_stod.terminology.models import GlossaryData
+
+    return GlossaryStore(GlossaryData.model_validate({
+        "version": "test", "domain": "government", "entries": [{
+            "id": "one", "definition": "test",
+            "terms": {"si": {"preferred": si}, "ta": {"preferred": ta}},
+        }],
+    }), "test-hash")
+
+
+@pytest.mark.parametrize("term,text,substring_hits,whole_hits", [
+    ("සම", "සමඟ සම, (සම) අසම", 4, 2),  # next word starts with, stands alone, ends with
+    ("ලේකම්", "ලේකම්ගේ ලේකම්", 2, 1),  # attached case ending
+    ("ගම", "ගම\u0dd2 ගම", 2, 1),  # vowel sign belongs to the word
+    ("වක්", "වක්\u200dර වක්", 2, 1),  # joiner continues the word
+])
+def test_whole_words_skips_terms_inside_longer_words(term, text, substring_hits, whole_hits):
+    store = _small_store(term, "சொல்")
+    assert len(store.find_in_text(text, "si", "ta")) == substring_hits
+    matches = store.find_in_text(text, "si", "ta", whole_words=True)
+    assert len(matches) == whole_hits
+    assert all(text[m.char_start:m.char_end] == term for m in matches)
+
+
+def test_whole_words_works_for_tamil():
+    store = _small_store("පදය", "தர")
+    assert len(store.find_in_text("தரம் தர.", "ta", "si")) == 2
+    assert [m.char_start for m in store.find_in_text("தரம் தர.", "ta", "si", True)] == [5]
+
+
+def test_whole_words_setting_is_off_by_default_and_reaches_the_scan(settings):
+    settings.terminology.method = "python_scan"
+    assert settings.terminology.whole_words is False
+    agent = TerminologyAgent(settings, build_llm(settings, provider=FakeLLM()),
+                             _small_store("සම", "சம"))
+    assert len(agent.extract(segment("සමඟ සම")).matches) == 2
+    settings.terminology.whole_words = True
+    assert len(agent.extract(segment("සමඟ සම")).matches) == 1
+
+
+def test_run_saved_before_whole_words_can_be_resumed(settings, tmp_path):
+    import yaml
+
+    from mats_stod.io.runs import RunConfigurationError, RunDir
+
+    settings.paths.runs = str(tmp_path)
+    run = RunDir.create(settings, "t", run_id="old")
+    config = run.path / "config_used.yaml"
+    saved = yaml.safe_load(config.read_text(encoding="utf-8"))
+    del saved["terminology"]["whole_words"]
+    config.write_text(yaml.safe_dump(saved, allow_unicode=True), encoding="utf-8")
+    RunDir.create(settings, "t", run_id="old")
+    settings.terminology.whole_words = True
+    with pytest.raises(RunConfigurationError):
+        RunDir.create(settings, "t", run_id="old")

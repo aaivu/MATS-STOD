@@ -91,8 +91,13 @@ class GlossaryStore:
         text: str,
         source_lang: str,
         target_lang: str,
+        whole_words: bool = False,
     ) -> list[TerminologyMatch]:
-        """Find literal glossary forms, preferring the longest overlapping match."""
+        """Find literal glossary forms, preferring the longest overlapping match.
+
+        ``whole_words`` drops forms that are only part of a longer word. This also
+        drops inflected words, whose case ending is attached to the term.
+        """
         self.validate_direction(source_lang, target_lang)
         # Input files are NFC-normalized at load time. Search the original
         # source: case folding can expand characters and invalidate offsets.
@@ -108,6 +113,9 @@ class GlossaryStore:
                     start = 0
                     while needle and (at := text.find(needle, start)) >= 0:
                         end = at + len(needle)
+                        if whole_words and not _is_whole_word(text, at, end):
+                            start = at + 1
+                            continue
                         proposed.append(
                             TerminologyMatch(
                                 entry_id=entry.id,
@@ -151,6 +159,19 @@ def lookup_glossary(
 ) -> GlossaryLookupResult | None:
     """Provider-neutral lookup tool used for agent-produced queries."""
     return store.lookup(query, source_lang, target_lang, domain)
+
+
+def _is_word_char(char: str) -> bool:
+    # Sinhala and Tamil vowel signs are marks (M), which \w and \b do not treat
+    # as part of the word. ZWJ/ZWNJ join letters inside one Sinhala word.
+    return unicodedata.category(char)[0] in "LMN" or char in "\u200c\u200d"
+
+
+def _is_whole_word(text: str, start: int, end: int) -> bool:
+    return not (
+        (start > 0 and _is_word_char(text[start - 1]))
+        or (end < len(text) and _is_word_char(text[end]))
+    )
 
 
 def _longest_non_overlapping(matches: list[TerminologyMatch]) -> list[TerminologyMatch]:

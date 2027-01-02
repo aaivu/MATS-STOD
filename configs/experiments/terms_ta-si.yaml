@@ -1,0 +1,10 @@
+# Overlay: government terminology by text scan (no LLM call). Use after the E5 config,
+# because it replaces the E5 prompt with v7 (v6 plus a terminology section).
+# Glossary file: scripts/make_gov_glossary.py
+translation:
+  prompt_version: translate/v7_ner_parts_terms_ta-si
+terminology:
+  enabled: true
+  method: python_scan
+  whole_words: true
+  glossary_path: data/glossaries/government.si-ta.json

@@ -71,7 +71,8 @@ class TerminologyAgent:
 
             matches = (
                 self.glossary.find_in_text(
-                    segment.text, self.settings.langs.source, self.settings.langs.target
+                    segment.text, self.settings.langs.source, self.settings.langs.target,
+                    whole_words=self.settings.terminology.whole_words,
                 )
                 if method in {"python_scan", "hybrid"}
                 else []

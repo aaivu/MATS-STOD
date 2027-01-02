@@ -1,0 +1,18 @@
+# Overlay: BGE reranker builds the graph (segments and edges) instead of the LLM.
+# Same relation block as bge_reranker.yaml. Use after an E5 config, which sets the rest.
+llm:
+  # The server now makes gemma4 think before answering by default (seen 2026-12-21). The E1-E6
+  # runs answered directly, so thinking is switched off here to match them.
+  openai_enable_thinking: false
+relation:
+  method: bge_reranker
+  model_name: BAAI/bge-reranker-v2-m3
+  threshold: 0.60
+  edge_threshold: 0.60
+  normalize_scores: true
+  use_fp16: true
+  max_seq_length: 1024
+  batch_size: 8
+  seed: 42
+paths:
+  runs: experiments/full_pipeline

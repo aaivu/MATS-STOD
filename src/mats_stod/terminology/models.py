@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
+from collections import Counter
 from typing import Annotated, Literal, TypeAlias
 
 from pydantic import (
@@ -63,8 +64,8 @@ class GlossaryData(BaseModel):
 
     @model_validator(mode="after")
     def unique_ids(self) -> GlossaryData:
-        ids = [entry.id for entry in self.entries]
-        duplicates = sorted({entry_id for entry_id in ids if ids.count(entry_id) > 1})
+        counts = Counter(entry.id for entry in self.entries)
+        duplicates = sorted(entry_id for entry_id, count in counts.items() if count > 1)
         if duplicates:
             raise ValueError(f"duplicate glossary entry IDs: {duplicates}")
         return self
